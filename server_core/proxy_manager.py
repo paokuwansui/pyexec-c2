@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
 import ipaddress
 import json
 import secrets
@@ -12,7 +13,7 @@ from pathlib import Path
 
 from .file_store import new_id, now_iso
 
-PROXY_USER = "pyexec"
+PROXY_USER = "socks"
 
 
 class ProxyManager:
@@ -43,7 +44,42 @@ class ProxyManager:
         self.username = cfg.get("username", PROXY_USER)
         self.password = cfg.get("password") or secrets.token_urlsafe(18)
         self.allowlist = cfg.get("allowlist", ["*"])
+        self._save_config()
+
+    def _save_config(self) -> None:
+        path = self._config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"port": self.port, "username": self.username, "password": self.password, "allowlist": self.allowlist}, indent=2), encoding="utf-8")
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+
+    def configure(self, port: int | None = None, username: str | None = None, password: str | None = None) -> None:
+        if port is not None:
+            value = int(port)
+            if not 1 <= value <= 65535:
+                raise ValueError("invalid proxy port")
+            self.port = value
+        if username is not None:
+            username = str(username).strip()
+            if not username:
+                raise ValueError("proxy username is required")
+            self.username = username
+        if password is not None:
+            password = str(password)
+            if not password:
+                raise ValueError("proxy password is required")
+            self.password = password
+        self._save_config()
+
+    def check_credentials(self, username: str, password: str) -> tuple[bool, str]:
+        supplied_user, separator, beacon_hint = str(username).partition(":")
+        if not hmac.compare_digest(supplied_user, self.username):
+            return False, ""
+        if not hmac.compare_digest(str(password), self.password):
+            return False, ""
+        return True, beacon_hint if separator else ""
 
     def info(self) -> dict:
         return {
@@ -71,7 +107,8 @@ class ProxyManager:
                 continue
         return False
 
-    async def start(self) -> None:
+    async def start(self, port: int | None = None, username: str | None = None, password: str | None = None) -> None:
+        self.configure(port=port, username=username, password=password)
         if self.server:
             return
         self.server = await asyncio.start_server(self._handle_client, "0.0.0.0", self.port)
@@ -110,13 +147,13 @@ class ProxyManager:
             username = (await reader.readexactly(ulen)).decode("utf-8", "replace")
             plen = (await reader.readexactly(1))[0]
             password = (await reader.readexactly(plen)).decode("utf-8", "replace")
-            if password != self.password:
+            authenticated, beacon_hint = self.check_credentials(username, password)
+            if not authenticated:
                 writer.write(b"\x01\x01")
                 await writer.drain()
                 return
             writer.write(b"\x01\x00")
             await writer.drain()
-            beacon_hint = username if username not in {"", self.username} else ""
             # CONNECT request
             req = await reader.readexactly(4)
             if req[0] != 5 or req[1] != 1:

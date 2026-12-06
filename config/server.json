@@ -1,4 +1,7 @@
 {
   "host": "0.0.0.0",
-  "port": 8080
+  "port": 61324,
+  "payload_host": "0.0.0.0",
+  "payload_port": 61325,
+  "payload_public_host": ""
 }

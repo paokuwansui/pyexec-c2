@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import shutil
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import subprocess
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
 
 from server_core.app import create_app
@@ -21,18 +25,32 @@ def temp_runtime(tmp_path: Path):
     for name in ("implant_plugins", "server_plugins", "transport_plugins"):
         shutil.copytree(ROOT / name, workdir / name)
     (workdir / "config").mkdir()
-    cert_src = ROOT / "config" / "server.crt"
-    key_src = ROOT / "config" / "server.key"
-    if cert_src.exists() and key_src.exists():
-        shutil.copy2(cert_src, workdir / "config" / "server.crt")
-        shutil.copy2(key_src, workdir / "config" / "server.key")
+    cert_path = workdir / "config" / "server.crt"
+    key_path = workdir / "config" / "server.key"
+    source_cert = ROOT / "config" / "server.crt"
+    source_key = ROOT / "config" / "server.key"
+    if source_cert.exists() and source_key.exists():
+        shutil.copy2(source_cert, cert_path)
+        shutil.copy2(source_key, key_path)
     else:
-        subprocess.run([
-            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-            "-keyout", str(workdir / "config" / "server.key"),
-            "-out", str(workdir / "config" / "server.crt"),
-            "-days", "1", "-subj", "/CN=pyexec2-test",
-        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(issuer)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(datetime.now(timezone.utc) - timedelta(minutes=1))
+            .not_valid_after(datetime.now(timezone.utc) + timedelta(days=1))
+            .sign(key, hashes.SHA256())
+        )
+        key_path.write_bytes(key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.TraditionalOpenSSL,
+            encryption_algorithm=serialization.NoEncryption(),
+        ))
+        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     settings = Settings(
         workdir=workdir,
         data_dir=workdir / "data",

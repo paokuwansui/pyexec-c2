@@ -14,7 +14,7 @@ Approval policy is role-aware with three tokens:
 Create `config.json` next to `client_ai.py`:
 
 ```json
-{"server":"http://SERVER:18080","token":"SERVER_TOKEN"}
+{"server":"http://SERVER:61324","token":"SERVER_TOKEN"}
 ```
 
 The server prints three tokens on startup:

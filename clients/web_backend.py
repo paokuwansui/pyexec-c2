@@ -7,6 +7,7 @@ import json
 import hashlib
 import os
 import re
+import secrets
 import threading
 import time
 import unicodedata
@@ -44,13 +45,29 @@ def load_config(args) -> tuple[str, str]:
     cfg = {}
     if config_path.exists():
         cfg = json.loads(config_path.read_text(encoding="utf-8"))
-    server = args.server or cfg.get("server") or "http://127.0.0.1:18080"
+    server = args.server or cfg.get("server") or "http://127.0.0.1:61324"
     token = args.token or cfg.get("token") or ""
     return server.rstrip("/"), token
 
 
-def create_local_app(server: str, token: str, config_path: str = "config.json") -> FastAPI:
+def create_local_app(server: str, token: str, config_path: str = "config.json", web_gate_token: str = "") -> FastAPI:
     app = FastAPI(docs_url=None, openapi_url=None, redoc_url=None)
+
+    @app.middleware("http")
+    async def web_gate(request: Request, call_next):
+        if not web_gate_token:
+            return await call_next(request)
+        prefix = f"/{web_gate_token}"
+        path = request.scope.get("path", "")
+        if path == prefix or path.startswith(prefix + "/"):
+            stripped = path[len(prefix):] or "/"
+            request.scope["path"] = stripped
+            request.scope["raw_path"] = stripped.encode("utf-8")
+            return await call_next(request)
+        referer = request.headers.get("referer", "")
+        if f"/{web_gate_token}" in referer:
+            return await call_next(request)
+        return Response(status_code=401, content=b"")
     cfg_path = Path(config_path).resolve()
     HISTORY_DIR.mkdir(parents=True, exist_ok=True)
     TEMPLATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -90,7 +107,7 @@ def create_local_app(server: str, token: str, config_path: str = "config.json") 
 
     def require_local_auth(request: Request) -> None:
         _, active_token = active_config()
-        supplied = request.headers.get("x-pyexec-auth", "")
+        supplied = request.headers.get("x-client-key", "")
         if not active_token or not supplied or not hmac.compare_digest(supplied, active_token):
             raise HTTPException(status_code=401, detail=None)
 
@@ -547,7 +564,7 @@ def create_local_app(server: str, token: str, config_path: str = "config.json") 
         except Exception:
             return ""
 
-    def _c2_tool(action: str, args: dict, use_human: bool = False) -> dict:
+    def _c2_tool(action: str, args: dict, use_human: bool = False, note: str = "") -> dict:
         active_server, human_token = active_config()
         # AI Agent actions use the AI worker token so server-side per_action
         # approval policy actually applies. They must not inherit human bypass.
@@ -556,8 +573,8 @@ def create_local_app(server: str, token: str, config_path: str = "config.json") 
             return {"status": "error", "error": "AI Worker token is not configured in clients/ai/config.json"}
         req = urllib.request.Request(
             active_server + "/api/action",
-            data=json.dumps({"action": action, "args": args or {}}).encode("utf-8"),
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {active_token}", "X-PyExec-Origin": "ai-agent"},
+            data=json.dumps({"action": action, "args": args or {}, "note": str(note or "")}, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {active_token}", "X-Client-Origin": "ai-agent"},
             method="POST",
         )
         try:
@@ -597,7 +614,7 @@ def create_local_app(server: str, token: str, config_path: str = "config.json") 
 
     def _agent_tools() -> list[dict]:
         return [
-            {"type": "function", "function": {"name": "c2_action", "description": "Execute a PyExec2 server action as the AI worker role. Write actions may return approval_required when server approval policy is per_action.", "parameters": {"type": "object", "properties": {"action": {"type": "string"}, "args": {"type": "object"}}, "required": ["action", "args"]}}},
+            {"type": "function", "function": {"name": "c2_action", "description": "Execute a PyExec2 server action as the AI worker role. Every call must include a concise operator-facing note explaining the purpose and expected result; the note is stored for approval review and is never sent to the implant.", "parameters": {"type": "object", "properties": {"action": {"type": "string"}, "args": {"type": "object"}, "note": {"type": "string", "description": "简明描述这一步要做什么、为什么做、预期结果；不得使用含糊备注。仅用于审批，不下发载荷。"}}, "required": ["action", "args", "note"]}}},
             {"type": "function", "function": {"name": "remember", "description": "Store one important durable memory with a title and content (max 200 entries). Use for stable operational facts, not every chat turn.", "parameters": {"type": "object", "properties": {"title": {"type": "string"}, "content": {"type": "string"}}, "required": ["title", "content"]}}},
         ]
 
@@ -638,7 +655,7 @@ def create_local_app(server: str, token: str, config_path: str = "config.json") 
             result = {"ok": bool(content), "count": len(load_ai_memory()), "limit": 200}
         elif name == "c2_action":
             action = str(args.get("action", ""))
-            result = _c2_tool(action, args.get("args") or {})
+            result = _c2_tool(action, args.get("args") or {}, note=str(args.get("note") or ""))
             if result.get("status") == "approval_required":
                 result = _wait_for_approval(result.get("approval") or {}, run, emit)
             if result.get("status") == "ok" and action in {"task.create", "script.run"}:
@@ -778,14 +795,22 @@ def create_local_app(server: str, token: str, config_path: str = "config.json") 
             "guidance, revise your plan, and issue a new tool request that addresses it. Never retry the "
             "same rejected action unchanged. "
             "Use read-only actions first when uncertain. Never invent tool results. "
+            "Every c2_action call must include the note field. The note must be concise and explicitly state what the operation does and why; it is shown to the human approver and is never sent to the implant.\n"
             "When you need a durable fact, call remember. Do not store every message. "
             "There is no fixed tool-call limit: keep using tools until the task is complete, then stop and summarize. "
             "Avoid repeating identical tool calls unnecessarily.\n\n"
             "Common C2 actions: server.status, server.capabilities, beacon.list, beacon.show, task.list, task.show, "
             "task.create, script.run, task.cancel, file.list, file.read, file.write, file.upload_chunk, "
-            "listener.list, listener.create, payload.generate, plugin.list, group.list, group.create, "
+            "listener.list, listener.create, payload.generate, payload.generate_registration, payload.generate_onetime, plugin.list, group.list, group.create, "
+            "onboard.rules.list, onboard.rules.add, onboard.rules.update, onboard.rules.delete, onboard.registrations.list, "
+            "file.artifact.list, file.artifact.show, file.artifact.delete, file.ticket.list, file.ticket.create, file.ticket.update, file.ticket.delete, file.ticket.delete_invalid, "
+            "file.settings.get, file.settings.set, file.collect, file.push, "
             "group.batch_dispatch, auto.global.get, auto.global.set, approval.pending, approval.show, "
             "approval.approve, approval.reject, approval.approve_all, approval.reject_all. "
+            "File manager: file.artifact.list/show reads server artifacts and storage_folder/storage_filename; file.collect makes the target Beacon upload a local path to the server; file.push makes the target Beacon download a server artifact to a target path. "
+            "Ticket max_uses=1 is one-time, max_uses>1 allows that many successful upload/download operations, and max_uses=0 is unlimited uses independently of expiry. ttl_seconds=0 (expires_at=0) means unlimited validity. used_count increments only after a successful transfer; exhausted/expired tickets are invalid. "
+            "Upload tickets expose only PUT /u/<ticket>/ with X-File-Name; download tickets expose GET /d/<ticket>/<storage_folder>/<storage_filename> and do not bind an artifact. "
+            "Never place file bytes or large Base64 blobs in the model context; use file.collect/file.push and report task/artifact metadata.\n"
             "For Python execution prefer script.run with source.\n\n"
             "Durable memory (separate from chat compression, do not rewrite or summarize it):\n" + memory_text +
             "\n\nRed-team skill notebooks authored by the operator (use as playbooks/skills when relevant):\n" + skill_text
@@ -840,14 +865,22 @@ def create_local_app(server: str, token: str, config_path: str = "config.json") 
             "guidance, revise your plan, and issue a new tool request that addresses it. Never retry the "
             "same rejected action unchanged. "
             "Use read-only actions first when uncertain. Never invent tool results. "
+            "Every c2_action call must include the note field. The note must be concise and explicitly state what the operation does and why; it is shown to the human approver and is never sent to the implant.\n"
             "When you need a durable fact, call remember. Do not store every message. "
             "There is no fixed tool-call limit: keep using tools until the task is complete, then stop and summarize. "
             "Avoid repeating identical tool calls unnecessarily.\n\n"
             "Common C2 actions: server.status, server.capabilities, beacon.list, beacon.show, task.list, task.show, "
             "task.create, script.run, task.cancel, file.list, file.read, file.write, file.upload_chunk, "
-            "listener.list, listener.create, payload.generate, plugin.list, group.list, group.create, "
+            "listener.list, listener.create, payload.generate, payload.generate_registration, payload.generate_onetime, plugin.list, group.list, group.create, "
+            "onboard.rules.list, onboard.rules.add, onboard.rules.update, onboard.rules.delete, onboard.registrations.list, "
+            "file.artifact.list, file.artifact.show, file.artifact.delete, file.ticket.list, file.ticket.create, file.ticket.update, file.ticket.delete, file.ticket.delete_invalid, "
+            "file.settings.get, file.settings.set, file.collect, file.push, "
             "group.batch_dispatch, auto.global.get, auto.global.set, approval.pending, approval.show, "
             "approval.approve, approval.reject, approval.approve_all, approval.reject_all. "
+            "File manager: file.artifact.list/show reads server artifacts and storage_folder/storage_filename; file.collect makes the target Beacon upload a local path to the server; file.push makes the target Beacon download a server artifact to a target path. "
+            "Ticket max_uses=1 is one-time, max_uses>1 allows that many successful upload/download operations, and max_uses=0 is unlimited uses independently of expiry. ttl_seconds=0 (expires_at=0) means unlimited validity. used_count increments only after a successful transfer; exhausted/expired tickets are invalid. "
+            "Upload tickets expose only PUT /u/<ticket>/ with X-File-Name; download tickets expose GET /d/<ticket>/<storage_folder>/<storage_filename> and do not bind an artifact. "
+            "Never place file bytes or large Base64 blobs in the model context; use file.collect/file.push and report task/artifact metadata.\n"
             "For Python execution prefer script.run with source.\n\n"
             "Durable memory (separate from chat compression, do not rewrite or summarize it):\n" + memory_text +
             "\n\nRed-team skill notebooks authored by the operator (use as playbooks/skills when relevant):\n" + skill_text
@@ -1089,8 +1122,8 @@ def create_local_app(server: str, token: str, config_path: str = "config.json") 
             "server_url": active_server,
             "server_scheme": parsed.scheme or "http",
             "server_host": parsed.hostname or "127.0.0.1",
-            "server_port": parsed.port or 18080,
-            "local_web_url": "http://127.0.0.1:8765",
+            "server_port": parsed.port or 61324,
+            "local_web_url": "http://127.0.0.1:61323",
             "human_token": human_token,
             "ai_worker_token": worker_token,
             "ai_approval_token": approval_token,
@@ -1101,7 +1134,7 @@ def create_local_app(server: str, token: str, config_path: str = "config.json") 
     @app.post("/api/config")
     async def save_config(request: Request):
         body = await request.json()
-        supplied = request.headers.get("x-pyexec-auth", "")
+        supplied = request.headers.get("x-client-key", "")
         candidate = str(body.get("token", ""))
         if not candidate or not supplied or not hmac.compare_digest(supplied, candidate):
             raise HTTPException(status_code=401, detail=None)
@@ -1206,6 +1239,60 @@ def create_local_app(server: str, token: str, config_path: str = "config.json") 
         path.unlink()
         return {"ok": True, "deleted": path.stem}
 
+    @app.post("/api/file-manager/upload")
+    async def file_manager_upload(request: Request):
+        require_local_auth(request)
+        active_server, active_token = active_config()
+        body = await request.body()
+        name = request.headers.get("x-file-name", "browser-upload.bin")
+        req = urllib.request.Request(
+            active_server + "/api/file-manager/upload",
+            data=body,
+            headers={"Content-Type": "application/octet-stream", "Authorization": f"Bearer {active_token}", "X-File-Name": name},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=300) as response:
+                data = response.read()
+                return Response(data, status_code=response.status, media_type=response.headers.get("content-type", "application/json"))
+        except urllib.error.HTTPError as exc:
+            return Response(status_code=exc.code, content=b"")
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+
+    @app.get("/api/file-manager/files/{artifact_id}/download")
+    def file_manager_download(artifact_id: str, request: Request):
+        require_local_auth(request)
+        active_server, active_token = active_config()
+        req = urllib.request.Request(
+            active_server + f"/api/file-manager/files/{artifact_id}/download",
+            headers={"Authorization": f"Bearer {active_token}"},
+            method="GET",
+        )
+        try:
+            response = urllib.request.urlopen(req, timeout=300)
+        except urllib.error.HTTPError as exc:
+            return Response(status_code=exc.code, content=b"")
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+        headers = {"Cache-Control": "no-store"}
+        disposition = response.headers.get("content-disposition")
+        if disposition:
+            headers["Content-Disposition"] = disposition
+        sha = response.headers.get("x-file-sha256")
+        if sha:
+            headers["X-File-SHA256"] = sha
+        def chunks():
+            try:
+                while True:
+                    chunk = response.read(65536)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                response.close()
+        return StreamingResponse(chunks(), media_type="application/octet-stream", headers=headers)
+
     @app.post("/api/action")
     async def action(request: Request):
         require_local_auth(request)
@@ -1214,7 +1301,7 @@ def create_local_app(server: str, token: str, config_path: str = "config.json") 
         req = urllib.request.Request(
             active_server + "/api/action",
             data=body,
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {active_token}", "X-PyExec-Origin": "ai-agent"},
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {active_token}", "X-Client-Origin": "ai-agent"},
             method="POST",
         )
         try:
@@ -1255,12 +1342,15 @@ def main() -> None:
     parser.add_argument("--token", default=None)
     parser.add_argument("--config", default="config.json")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, default=61323)
     args = parser.parse_args()
     server, token = load_config(args)
-    print(f"Local web client: http://{args.host}:{args.port}")
-    print(f"Remote server: {server}")
-    uvicorn.run(create_local_app(server, token, args.config), host=args.host, port=args.port, log_level="info", server_header=False, date_header=False)
+    web_gate_token = secrets.token_urlsafe(24)
+    display_host = "127.0.0.1" if args.host in {"0.0.0.0", "::"} else args.host
+    print(f"Local web client: http://{display_host}:{args.port}/{web_gate_token}/", flush=True)
+    print(f"Web path token: {web_gate_token}", flush=True)
+    print(f"Remote server: {server}", flush=True)
+    uvicorn.run(create_local_app(server, token, args.config, web_gate_token), host=args.host, port=args.port, log_level="info", server_header=False, date_header=False)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import urllib.parse
 
 PLUGIN = {
     "name": "HTTP Listener",
@@ -31,12 +32,23 @@ async def _read_request(reader):
 async def handle_client(runtime, listener, reader, writer):
     try:
         method, path, headers, body = await _read_request(reader)
-        if method != "POST" or path not in {"/poll", "/"}:
+        parsed = urllib.parse.urlsplit(path)
+        client_ip = ""
+        peer = writer.get_extra_info("peername")
+        if isinstance(peer, (tuple, list)) and peer:
+            client_ip = str(peer[0])
+        if method == "POST" and parsed.path in {"/poll", "/"}:
+            request = json.loads(body.decode("utf-8"))
+            request["_client_ip"] = client_ip
+            response = runtime.transport_poll(request)
+        else:
             writer.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             await writer.drain()
             return
-        request = json.loads(body.decode("utf-8"))
-        response = runtime.transport_poll(request)
+        if not response.get("data"):
+            writer.write(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await writer.drain()
+            return
         payload = json.dumps(response).encode("utf-8")
         writer.write(
             b"HTTP/1.1 200 OK\r\n"

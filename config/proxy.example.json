@@ -1,0 +1,6 @@
+{
+  "port": 19087,
+  "username": "change-me",
+  "password": "change-me",
+  "allowlist": ["127.0.0.1/32"]
+}

@@ -24,6 +24,9 @@ async def handle_client(runtime, listener, reader, writer):
                 return
             body = await reader.readexactly(length)
             request = json.loads(body.decode("utf-8"))
+            peer = writer.get_extra_info("peername")
+            if isinstance(peer, (tuple, list)) and peer:
+                request["_client_ip"] = str(peer[0])
             response = runtime.transport_poll(request)
             payload = json.dumps(response).encode("utf-8")
             writer.write(struct.pack(">I", len(payload)) + payload)

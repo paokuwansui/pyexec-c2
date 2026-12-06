@@ -22,10 +22,20 @@ class Settings:
     ai_token: str = ""
     ai_approval_token_file: Path | None = None
     ai_approval_token: str = ""
+    payload_host: str = "0.0.0.0"
+    payload_port: int = 61325
+    payload_public_host: str = ""
 
     @property
     def base_url(self) -> str:
         return f"http://{self.host}:{self.port}"
+
+    @property
+    def payload_base_url(self) -> str:
+        host = self.payload_public_host or self.host
+        if host in {"0.0.0.0", "::", ""}:
+            host = "127.0.0.1"
+        return f"http://{host}:{self.payload_port}"
 
 
 def _atomic_json(path: Path, value: dict) -> None:
@@ -84,7 +94,10 @@ def load_settings(workdir: Path | None = None, host: str | None = None, port: in
         except Exception:
             cfg = {}
     cfg.setdefault("host", "0.0.0.0")
-    cfg.setdefault("port", 8080)
+    cfg.setdefault("port", 61324)
+    cfg.setdefault("payload_host", "0.0.0.0")
+    cfg.setdefault("payload_port", 61325)
+    cfg.setdefault("payload_public_host", "")
     _atomic_json(server_config, cfg)
     return Settings(
         workdir=root,
@@ -100,4 +113,7 @@ def load_settings(workdir: Path | None = None, host: str | None = None, port: in
         ai_token=ai_token,
         ai_approval_token_file=ai_approval_token_file,
         ai_approval_token=ai_approval_token,
+        payload_host=os.environ.get("PYEXEC2_PAYLOAD_HOST", cfg["payload_host"]),
+        payload_port=int(os.environ.get("PYEXEC2_PAYLOAD_PORT", cfg["payload_port"])),
+        payload_public_host=os.environ.get("PYEXEC2_PAYLOAD_PUBLIC_HOST", cfg["payload_public_host"]),
     )

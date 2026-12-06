@@ -59,7 +59,7 @@ def main() -> int:
     parser.add_argument("--show-approval", default="", help="show one approval by id")
     ns = parser.parse_args()
     cfg = load_config(ns.config)
-    server = ns.server or cfg.get("server", "http://127.0.0.1:18080")
+    server = ns.server or cfg.get("server", "http://127.0.0.1:61324")
     token = ns.token or cfg.get("token", "")
     if not token:
         print(json.dumps({"status": "error", "error": "token missing"}, ensure_ascii=False))

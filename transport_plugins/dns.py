@@ -69,6 +69,7 @@ class DnsProtocol(asyncio.DatagramProtocol):
                 return
             raw = base64.b32decode(encoded.upper() + "=" * (-len(encoded) % 8))
             request = json.loads(raw.decode("utf-8"))
+            request["_client_ip"] = str(addr[0])
             response = self.runtime.transport_poll(request)
             answer = base64.b32encode(json.dumps(response).encode("utf-8")).decode().rstrip("=")
             packet = _txt_response(qid, labels, answer)

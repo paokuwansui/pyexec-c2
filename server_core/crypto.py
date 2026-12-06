@@ -1,9 +1,3 @@
-"""Pure-Python ChaCha20-Poly1305 AEAD used by server and generated implants.
-
-The implementation follows RFC 8439 closely and intentionally has no third-party
-runtime dependency.  It is suitable for protocol traffic where performance is
-secondary to target portability.
-"""
 from __future__ import annotations
 
 import os
@@ -83,7 +77,7 @@ def _pad16(data: bytes) -> bytes:
     return b"\x00" * ((16 - len(data) % 16) % 16)
 
 
-def derive_key(secret: bytes | str, salt: bytes = b"pyexec2") -> bytes:
+def derive_key(secret: bytes | str, salt: bytes = b"session") -> bytes:
     if isinstance(secret, str):
         secret = secret.encode("utf-8")
     return sha256(salt + b":" + secret).digest()

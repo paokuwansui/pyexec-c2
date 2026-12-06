@@ -112,6 +112,7 @@ class UdpProtocol(asyncio.DatagramProtocol):
         if state["digest"] and hashlib.sha256(raw).hexdigest() != state["digest"]:
             return
         request = json.loads(raw.decode("utf-8"))
+        request["_client_ip"] = str(addr[0])
         response = self.runtime.transport_poll(request)
         self._send_fragmented(addr, response)
 
@@ -126,6 +127,7 @@ class UdpProtocol(asyncio.DatagramProtocol):
                 return
             # Backward compatibility for old payloads that send the complete
             # request in one datagram.
+            packet["_client_ip"] = str(addr[0])
             response = self.runtime.transport_poll(packet)
             self.transport.sendto(json.dumps(response, ensure_ascii=False).encode("utf-8"), addr)
         except Exception:

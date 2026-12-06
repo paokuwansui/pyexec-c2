@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import hashlib
 import hmac
+import urllib.parse
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
 from .runtime import ServerRuntime
@@ -14,13 +16,14 @@ from .runtime import ServerRuntime
 class ActionRequest(BaseModel):
     action: str = Field(min_length=1)
     args: dict[str, Any] = Field(default_factory=dict)
+    note: str = ""
 
 
 def _extract_token(request: Request) -> str:
     auth = request.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
         return auth[7:].strip()
-    return request.headers.get("x-pyexec-token", "").strip()
+    return request.headers.get("x-api-token", "").strip()
 
 
 def create_app(runtime: ServerRuntime) -> FastAPI:
@@ -62,8 +65,61 @@ def create_app(runtime: ServerRuntime) -> FastAPI:
 
     @app.post("/api/action")
     async def action(payload: ActionRequest, request: Request, role: str = Depends(require_token)):
-        origin = request.headers.get("x-pyexec-origin", "web").strip() or "web"
-        return await runtime.handle_action(payload.action, payload.args, actor=role, origin=origin)
+        origin = request.headers.get("x-client-origin", "web").strip() or "web"
+        return await runtime.handle_action(payload.action, payload.args, actor=role, origin=origin, note=payload.note)
+
+    @app.get("/api/file-manager/files/{artifact_id}/download")
+    def file_manager_download(artifact_id: str, role: str = Depends(require_token)):
+        if role != "human":
+            raise HTTPException(status_code=401, detail=None)
+        artifact = runtime.file_manager.show_artifact(artifact_id)
+        path = runtime.file_manager.store.artifact_path(artifact_id)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail=None)
+        return FileResponse(
+            path,
+            media_type="application/octet-stream",
+            filename=str(artifact.get("name") or "file.bin"),
+            headers={"Cache-Control": "no-store", "X-File-SHA256": str(artifact.get("sha256", ""))},
+        )
+
+    @app.post("/api/file-manager/upload")
+    async def file_manager_upload(request: Request, role: str = Depends(require_token)):
+        if role != "human":
+            raise HTTPException(status_code=401, detail=None)
+        settings = runtime.file_manager.settings()
+        if not settings.get("allow_browser_upload", True):
+            raise HTTPException(status_code=401, detail=None)
+        max_bytes = int(settings.get("max_bytes", 0))
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > max_bytes:
+                    raise HTTPException(status_code=401, detail=None)
+            except ValueError:
+                raise HTTPException(status_code=401, detail=None)
+        raw_name = request.headers.get("x-file-name", "browser-upload.bin")
+        name = runtime.file_manager.store.safe_name(urllib.parse.unquote(raw_name))
+        temp = runtime.file_manager.store.new_temp_path("browser_upload")
+        digest = hashlib.sha256()
+        total = 0
+        try:
+            with temp.open("wb") as handle:
+                async for chunk in request.stream():
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if max_bytes and total > max_bytes:
+                        raise ValueError("upload too large")
+                    digest.update(chunk)
+                    handle.write(chunk)
+            artifact = runtime.file_manager.store.create_artifact_from_temp(
+                temp, name=name, size=total, sha256=digest.hexdigest(), source="browser"
+            )
+            return JSONResponse(artifact)
+        except Exception:
+            temp.unlink(missing_ok=True)
+            raise HTTPException(status_code=401, detail=None)
 
     @app.get("/api/session")
     def session(role: str = Depends(require_token)):
@@ -76,22 +132,5 @@ def create_app(runtime: ServerRuntime) -> FastAPI:
             return runtime.transport_poll(body)
         except Exception:
             return Response(status_code=400, content=b"")
-
-    @app.get("/p/{token}")
-    def public_payload(token: str, variant: str = "normal"):
-        try:
-            record = runtime.payload_by_token(token)
-            source = runtime.payload_source(record["id"], variant)
-        except Exception:
-            return Response(status_code=404)
-        return PlainTextResponse(source, media_type="text/x-python", headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
-
-    @app.get("/api/payloads/{payload_id}/download")
-    def download_payload(payload_id: str, variant: str = "normal", role: str = Depends(require_token)):
-        try:
-            source = runtime.payload_source(payload_id, variant)
-        except Exception:
-            return Response(status_code=404)
-        return PlainTextResponse(source, media_type="text/x-python", headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
     return app
