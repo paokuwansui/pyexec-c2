@@ -30,7 +30,18 @@ def create_app(runtime: ServerRuntime) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await runtime.listeners.start_all()
+        if runtime.data_plane._config.get("enabled") and runtime.data_plane._status != "listening":
+            try:
+                await runtime.data_plane.start(
+                    host=str(runtime.data_plane._config.get("host") or "0.0.0.0"),
+                    port=int(runtime.data_plane._config.get("port") or 61325),
+                    public_host=str(runtime.data_plane._config.get("public_host") or ""),
+                )
+            except Exception:
+                # Keep the control plane available and expose the error through data_plane.get().
+                pass
         yield
+        await runtime.data_plane.stop(persist_disabled=False)
         await runtime.proxy.stop()
         await runtime.listeners.stop_all()
 
@@ -132,5 +143,12 @@ def create_app(runtime: ServerRuntime) -> FastAPI:
             return runtime.transport_poll(body)
         except Exception:
             return Response(status_code=400, content=b"")
+
+    @app.middleware("http")
+    async def deny_head(request: Request, call_next):
+        # HEAD must not expose route/method metadata or a body.
+        if request.method.upper() == "HEAD":
+            return Response(status_code=401, headers={"Content-Length": "0"})
+        return await call_next(request)
 
     return app

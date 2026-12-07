@@ -12,6 +12,7 @@ from typing import Any
 from .code_delivery import CodeDeliveryPipeline
 from .file_store import FileStore, new_id, now_iso
 from .file_manager import FileManager
+from .data_plane import DataPlaneManager, DataPlaneError
 from .listener_manager import ListenerError, ListenerManager
 from .onboarding import OnboardingManager, OnboardingError
 from .plugin_loader import PluginError, PluginLoader
@@ -52,6 +53,7 @@ READ_ONLY_ACTIONS = {
     "file.artifact.show",
     "file.ticket.list",
     "file.settings.get",
+    "data_plane.get",
 }
 
 
@@ -70,6 +72,7 @@ class ServerRuntime:
         self.proxy = ProxyManager(self)
         self.onboarding = OnboardingManager(self)
         self.file_manager = FileManager(self)
+        self.data_plane = DataPlaneManager(self)
         self.active_payloads: dict[str, dict] = {}
         self.payload_sources: dict[str, str] = {}
         self._seen_nonces: dict[str, float] = {}
@@ -493,6 +496,7 @@ class ServerRuntime:
                 "tasks": len(self.tasks.list_tasks(limit=1000)),
                 "protocols": self.listeners.protocols(),
                 "plugins": len(self.plugins.list()),
+                "data_plane": self.data_plane.get(),
             }
         if action == "server.capabilities":
             actions = sorted([
@@ -504,7 +508,7 @@ class ServerRuntime:
                 "group.batch_dispatch", "group.create", "group.delete", "group.list", "group.update",
                 "payload.generate", "payload.generate_registration", "payload.generate_onetime", "plugin.create", "plugin.delete", "plugin.list", "plugin.reload",
                 "plugin.save", "plugin.show", "protocol.upgrade", "proxy.info", "proxy.start", "proxy.stop",
-                "file.artifact.delete", "file.artifact.list", "file.artifact.show", "file.collect", "file.push", "file.settings.get", "file.settings.set", "file.ticket.create", "file.ticket.delete", "file.ticket.delete_invalid", "file.ticket.list", "file.ticket.update", "file.upload_chunk", "onboard.rules.add", "onboard.rules.delete", "onboard.rules.list", "onboard.rules.update", "onboard.registrations.list", "payload.obfuscate", "result.get", "script.run", "server.capabilities", "server.config.get", "server.config.set",
+                "file.artifact.delete", "file.artifact.list", "file.artifact.show", "file.collect", "file.push", "file.settings.get", "file.settings.set", "file.ticket.create", "file.ticket.delete", "file.ticket.delete_invalid", "file.ticket.list", "file.ticket.update", "file.upload_chunk", "data_plane.get", "data_plane.apply", "data_plane.start", "data_plane.stop", "onboard.rules.add", "onboard.rules.delete", "onboard.rules.list", "onboard.rules.update", "onboard.registrations.list", "payload.obfuscate", "result.get", "script.run", "server.capabilities", "server.config.get", "server.config.set",
                 "server.report", "server.status", "task.cancel", "task.create", "task.list", "task.show",
             ])
             return {
@@ -529,6 +533,23 @@ class ServerRuntime:
             if not callable(handler):
                 raise RuntimeErrorBase("server_report has no handle(runtime,args)")
             return handler(self, args)
+        if action == "data_plane.get":
+            return self.data_plane.get()
+        if action == "data_plane.apply":
+            return await self.data_plane.apply(
+                enabled=bool(args.get("enabled", True)),
+                host=str(args.get("host", "0.0.0.0")),
+                port=int(args.get("port", 61325)),
+                public_host=str(args.get("public_host", "")),
+            )
+        if action == "data_plane.start":
+            return await self.data_plane.start(
+                host=str(args.get("host", "0.0.0.0")),
+                port=int(args.get("port", 61325)),
+                public_host=str(args.get("public_host", "")),
+            )
+        if action == "data_plane.stop":
+            return await self.data_plane.stop()
         if action == "listener.protocols":
             return self.listeners.protocols()
         if action == "listener.create":
@@ -590,14 +611,19 @@ class ServerRuntime:
         if action == "file.settings.set":
             return self.file_manager.set_settings(args)
         if action == "file.collect":
+            self.data_plane.ensure_ready()
             return self.file_manager.collect(args)
         if action == "file.push":
+            self.data_plane.ensure_ready()
             return self.file_manager.push(args)
         if action == "payload.generate":
+            self.data_plane.ensure_ready()
             return self.runtime_payload_generate(args)
         if action == "payload.generate_registration":
+            self.data_plane.ensure_ready()
             return self.onboarding.generate_registration_payload(args)
         if action == "payload.generate_onetime":
+            self.data_plane.ensure_ready()
             return self.onboarding.generate_one_time_payload(args)
         if action == "onboard.rules.list":
             return self.onboarding.list_rules()
@@ -633,7 +659,10 @@ class ServerRuntime:
         if action == "task.create":
             return self._task_create(args)
         if action == "task.list":
-            return self.tasks.list_tasks(beacon_id=args.get("beacon_id"))
+            return self.tasks.list_tasks(
+                beacon_id=args.get("beacon_id"),
+                limit=int(args.get("limit", 200) or 200),
+            )
         if action == "task.show":
             return self.tasks.get_task(str(args.get("task_id", "")))
         if action == "task.cancel":

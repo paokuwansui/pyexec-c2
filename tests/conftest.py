@@ -65,6 +65,10 @@ def temp_runtime(tmp_path: Path):
         ai_approval_token="test-ai-approval-token",
     )
     runtime = ServerRuntime(settings)
+    # Tests exercise payload/file URL generation without binding a real
+    # background listener. Production uses DataPlaneManager.start().
+    runtime.data_plane._status = "listening"
+    runtime.data_plane._config["enabled"] = True
     return runtime
 
 

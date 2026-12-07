@@ -22,9 +22,19 @@ def create_payload_app(runtime_dir: Path) -> FastAPI:
     payload_dirs = [runtime_dir / "active_payloads", runtime_dir / "onboarding_downloads"]
     file_store = FileTransferStore(runtime_dir)
 
+    def data_plane_enabled() -> bool:
+        config_path = runtime_dir / "data_plane" / "service.json"
+        try:
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            return bool(config.get("enabled", True))
+        except Exception:
+            # Direct payload_server tests and legacy startup without a managed
+            # service record remain available.
+            return True
+
     @app.get("/p/{token}")
     def payload(token: str, request: Request, variant: str = "normal"):
-        if not TOKEN_RE.match(token):
+        if not TOKEN_RE.match(token) or not data_plane_enabled():
             return Response(status_code=401)
         file_settings = file_store.get_settings()
         if file_settings.get("payload_download_ip_restricted"):
@@ -59,7 +69,7 @@ def create_payload_app(runtime_dir: Path) -> FastAPI:
 
     @app.get("/d/{token}/{folder}/{filename}")
     async def file_download(token: str, folder: str, filename: str, request: Request):
-        if not TOKEN_RE.match(token) or not folder or not filename or not filename.endswith(".file"):
+        if not data_plane_enabled() or not TOKEN_RE.match(token) or not folder or not filename or not filename.endswith(".file"):
             return Response(status_code=401)
         ticket = file_store.find_ticket(token)
         if not FileTransferStore.ticket_valid(ticket, "download"):
@@ -93,7 +103,7 @@ def create_payload_app(runtime_dir: Path) -> FastAPI:
     @app.put("/u/{token}/")
     @app.post("/u/{token}/")
     async def file_upload(token: str, request: Request):
-        if not TOKEN_RE.match(token):
+        if not data_plane_enabled() or not TOKEN_RE.match(token):
             return Response(status_code=401)
         ticket = file_store.find_ticket(token)
         if not FileTransferStore.ticket_valid(ticket, "upload"):

@@ -210,7 +210,7 @@ class OnboardingManager:
             "name": "注册载荷" if kind == "registration" else "一次性载荷",
             "payload_type": kind,
             "_normal_launcher": source,
-            "download_url": f"{self.runtime.settings.payload_base_url}/p/{token}",
+            "download_url": f"{self.runtime.data_plane.base_url}/p/{token}",
             "methods": methods or {},
         }
         path = self.download_dir / f"{token}.json"
@@ -299,7 +299,7 @@ class OnboardingManager:
         launcher = self._launcher(source)
         download_token = secrets.token_urlsafe(24)
         record["download_token"] = download_token
-        record["download_url"] = f"{self.runtime.settings.payload_base_url}/p/{download_token}"
+        record["download_url"] = f"{self.runtime.data_plane.base_url}/p/{download_token}"
         builder = PayloadBuilder(self.runtime)
         methods = {
             "direct_echo": "echo '" + launcher + "' | python3",

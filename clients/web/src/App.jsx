@@ -111,6 +111,9 @@ Content-Type: application/json
 - file.ticket.delete_invalid    一键删除所有失效文件传输 Ticket
 - file.settings.get             查看文件管理设置
 - file.settings.set             修改文件管理设置
+- data_plane.get                查看数据面监听状态、端口和 public_url
+- data_plane.start              启动数据面监听
+- data_plane.stop               停止数据面监听
 - file.collect                  收集目标文件到服务端；参数 beacon_id, path
 - file.push                     下发服务端文件到目标；参数 beacon_id, artifact_id, path
 - listener.create               参数 protocol, host, port, public_host
@@ -136,6 +139,16 @@ Content-Type: application/json
 - AI 不应伪造规则执行结果；应通过 onboard.rules.list 核对修改后的实际状态。
 
 五-B、文件管理
+- /p 载荷下载、/u 文件上传、/d 文件下载共用同一个数据面监听端口。
+- 数据面关闭时，载荷下载、文件上传、文件下载全部不可用；载荷生成也会被服务端拒绝。
+- 生成载荷或下发 file.collect / file.push 前，AI 应先调用 data_plane.get 检查 status=listening。
+- 数据面监听网卡、端口、public_host 由文件管理最下方全局设置控制。
+- 查看数据面：
+  {"action":"data_plane.get","args":{}}
+- 开启/修改数据面：
+  {"action":"data_plane.start","args":{"host":"0.0.0.0","port":61325,"public_host":"192.0.2.10"}}
+- 停止数据面：
+  {"action":"data_plane.stop","args":{}}
 - AI 可以完成两类目标端文件传输：
   1. file.collect：让目标 Beacon/客户端把指定本地文件上传到服务端文件管理。
   2. file.push：让目标 Beacon/客户端从服务端文件管理下载指定 artifact 到目标路径。
@@ -943,11 +956,17 @@ function Payloads({ listeners, embedded = false }) {
   const [generated, setGenerated] = useState(null)
   const [obfBusy, setObfBusy] = useState('')
   const [msg, setMsg] = useState('')
+  const [dataPlane, setDataPlane] = useState({ status: 'stopped', public_url: '', error: '' })
+  const loadDataPlane = useCallback(async () => {
+    try { setDataPlane(await action('data_plane.get')) } catch { /* status is also checked by the server */ }
+  }, [])
+  useEffect(() => { loadDataPlane(); const id = setInterval(loadDataPlane, 4000); return () => clearInterval(id) }, [loadDataPlane])
   useEffect(() => { if (!listenerId && listeners[0]) setListenerId(listeners[0].id) }, [listeners, listenerId])
   const generate = async (e) => {
     e.preventDefault()
+    if (dataPlane.status !== 'listening') { setMsg('数据面监听服务未开启，请先在文件管理最下方开启监听'); return }
     try {
-      const base = { name, public_url: `http://${window.location.hostname}:61325`, ...opts }
+      const base = { name, public_url: dataPlane.public_url || `http://${window.location.hostname}:${dataPlane.port || 61325}`, ...opts }
       let p
       if (payloadType === 'registration') p = await action('payload.generate_registration', { ...base, listener_id: listenerId, max_instances: Number(maxInstances || 3) })
       else p = await action('payload.generate_onetime', { ...base, listener_id: listenerId })
@@ -981,7 +1000,8 @@ function Payloads({ listeners, embedded = false }) {
           <label>最大并发<input type="number" step="1" min="1" max="64" value={opts.max_concurrent_tasks} onChange={e => setOpts({ ...opts, max_concurrent_tasks: e.target.value })} /></label>
           <label title="升级协议后持续断联超过该时间，自动回退到升级前的协议">断联回退(s)<input type="number" step="1" min="5" value={opts.fallback_after_seconds} onChange={e => setOpts({ ...opts, fallback_after_seconds: e.target.value })} /></label>
         </div>
-        <button className="primary" disabled={!listenerId}>{payloadType === 'registration' ? '生成注册载荷' : '生成一次性身份载荷'}</button>
+        <div className={`hint ${dataPlane.status === 'listening' ? '' : 'warn'}`}>数据面：{String(dataPlane.status || 'stopped').toUpperCase()}{dataPlane.public_url ? ` · ${dataPlane.public_url}` : ''}。载荷下载 /p、文件上传 /u、文件下载 /d 共用此端口；未开启时不能生成载荷。</div>
+        <button className="primary" disabled={!listenerId || dataPlane.status !== 'listening'}>{payloadType === 'registration' ? '生成注册载荷' : '生成一次性身份载荷'}</button>
       </form>
     </Panel>
     <Panel title={generated ? generated.name : '投递方式'} eyebrow="DELIVERY">
@@ -1343,7 +1363,7 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
   }, [])
   const loadTaskHistory = useCallback(async () => {
     try {
-      const tasks = await action('task.list', { beacon_id: beacon.id })
+      const tasks = await action('task.list', { beacon_id: beacon.id, limit: 1000 })
       setTaskHistory((tasks || []).slice(0, 200).reverse())
     } catch { /* transient refresh errors are shown by the main app */ }
   }, [beacon.id])
@@ -2756,6 +2776,8 @@ function FileManagerPage({ beacons }) {
   const [files, setFiles] = useState([])
   const [tickets, setTickets] = useState([])
   const [settings, setSettings] = useState({ ip_allowlist: ['0.0.0.0/0'], allow_browser_upload: true, payload_download_ip_restricted: true })
+  const [dataPlane, setDataPlane] = useState({ status: 'stopped', host: '0.0.0.0', port: 61325, public_host: '', public_url: '', error: '' })
+  const [dataPlaneForm, setDataPlaneForm] = useState({ host: '0.0.0.0', port: 61325, public_host: '' })
   const [ipDraft, setIpDraft] = useState('')
   const [importOpen, setImportOpen] = useState(false)
   const [importText, setImportText] = useState('')
@@ -2774,8 +2796,9 @@ function FileManagerPage({ beacons }) {
   const onlineBeacons = beacons.filter(item => item.status === 'online')
   const load = useCallback(async () => {
     try {
-      const [f, t, s] = await Promise.all([action('file.artifact.list'), action('file.ticket.list'), action('file.settings.get')])
-      setFiles(f || []); setTickets(t || []); setSettings(s || {})
+      const [f, t, s, d] = await Promise.all([action('file.artifact.list'), action('file.ticket.list'), action('file.settings.get'), action('data_plane.get')])
+      setFiles(f || []); setTickets(t || []); setSettings(s || {}); setDataPlane(d || {})
+      setDataPlaneForm({ host: d?.host || '0.0.0.0', port: d?.port || 61325, public_host: d?.public_host || '' })
     } catch (err) { setMsg(err.message) }
   }, [])
   useEffect(() => { load() }, [load])
@@ -2902,6 +2925,20 @@ function FileManagerPage({ beacons }) {
     try { await navigator.clipboard.writeText(ticketCurl(ticket)); setMsg('curl 命令已复制') }
     catch { setMsg(ticketCurl(ticket)) }
   }
+  const applyDataPlane = async (enabled) => {
+    setBusy(true); setMsg('')
+    try {
+      const result = await action('data_plane.apply', {
+        enabled,
+        host: dataPlaneForm.host.trim() || '0.0.0.0',
+        port: Number(dataPlaneForm.port || 61325),
+        public_host: dataPlaneForm.public_host.trim(),
+      })
+      setDataPlane(result || {})
+      setMsg(enabled ? `数据面已开启：${result.public_url || ''}` : '数据面监听已停止')
+      await load()
+    } catch (err) { setMsg(err.message) } finally { setBusy(false) }
+  }
   const saveSettings = async () => {
     setBusy(true); setMsg('')
     try {
@@ -2973,6 +3010,19 @@ function FileManagerPage({ beacons }) {
           <label className="checkbox-line"><input type="checkbox" checked={!!settings.payload_download_ip_restricted} onChange={e => setSettings({ ...settings, payload_download_ip_restricted: e.target.checked })} /> 载荷下载也受 IP 白名单限制（勾选后 /p 也检查，白名单为空时全部拒绝）</label>
           <button className="primary" onClick={saveSettings} disabled={busy}>保存设置</button>
         </div>
+      </div>
+    </Panel>
+    <div className="file-section-gap" />
+    <Panel title="数据面监听服务" eyebrow="GLOBAL DATA PLANE / PAYLOAD + FILE TRANSFER">
+      <div className="data-plane-panel">
+        <div className="data-plane-status-row"><span className={`status ${dataPlane.status === 'listening' ? 'succeeded' : dataPlane.status === 'error' ? 'failed' : 'waiting'}`}>{String(dataPlane.status || 'stopped').toUpperCase()}</span><span className="micro">监听地址：{dataPlane.status === 'listening' ? `${dataPlane.host}:${dataPlane.port}` : '—'}</span><span className="micro">对外地址：{dataPlane.status === 'listening' ? dataPlane.public_url : '—'}</span></div>
+        <div className="data-plane-form">
+          <label>监听网卡<input value={dataPlaneForm.host} onChange={e => setDataPlaneForm({ ...dataPlaneForm, host: e.target.value })} placeholder="0.0.0.0 或 127.0.0.1" /></label>
+          <label>监听端口<input type="number" min="1" max="65535" value={dataPlaneForm.port} onChange={e => setDataPlaneForm({ ...dataPlaneForm, port: e.target.value })} /></label>
+          <label>对外访问主机<input value={dataPlaneForm.public_host} onChange={e => setDataPlaneForm({ ...dataPlaneForm, public_host: e.target.value })} placeholder="目标/浏览器可访问的 IP 或域名" /></label>
+        </div>
+        <div className="data-plane-actions"><button className="primary" onClick={() => applyDataPlane(true)} disabled={busy}>保存并开启</button><button className="ghost danger" onClick={() => applyDataPlane(false)} disabled={busy || dataPlane.status !== 'listening'}>停止监听</button><span className="hint">/p 载荷下载、/u 上传、/d 下载共用这个端口；关闭后三者全部不可用，载荷生成也会被拒绝。</span></div>
+        {dataPlane.error && <div className="banner error">{dataPlane.error}</div>}
       </div>
     </Panel>
     {importOpen && <div className="modal-back"><div className="modal"><div className="modal-head"><div><div className="eyebrow">BATCH IMPORT</div><h2>批量导入 IP 白名单</h2><p className="micro">每行一个 CIDR / IP，也支持逗号分隔。</p></div><button className="ghost" onClick={() => setImportOpen(false)}>关闭</button></div><div className="form"><textarea className="import-ip-textarea" value={importText} onChange={e => setImportText(e.target.value)} placeholder="192.0.2.0/24&#10;10.0.0.5/32" autoFocus /><div className="modal-actions"><button className="ghost" onClick={() => setImportOpen(false)}>取消</button><button className="primary" onClick={importIps}>导入</button></div></div></div></div>}
@@ -3095,7 +3145,7 @@ function AppInner() {
     return () => clearInterval(id)
   }, [])
   const openBeacon = (id) => { setSelectedBeacon(id); setPage('beacon') }
-  const beacon = beacons.find(b => b.id === selectedBeacon)
+  const beacon = beacons.find(b => b.id === selectedBeacon) || (selectedBeacon ? { id: selectedBeacon, hostname: selectedBeacon, status: 'offline', platform: 'unknown', protocol: '—', username: '—', remote_ip: '—' } : null)
   let content
   if (page === 'beacon') content = beacon ? <BeaconConsole beacon={beacon} plugins={plugins} listeners={listeners} onBack={() => setPage('overview')} /> : <div className="page"><Banner text="Beacon 已离线或不存在" tone="error" /></div>
   else if (page === 'deploy') content = <Deployment protocols={protocols} listeners={listeners} refresh={refresh} />

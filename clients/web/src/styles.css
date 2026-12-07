@@ -864,3 +864,5 @@ linear-gradient(var(--cyan),var(--cyan)) right bottom/1px 12px no-repeat;opacity
 
 .ticket-import-box{display:flex;flex-direction:column;gap:8px;margin-top:8px}.ticket-import-box .import-ip-textarea{min-height:110px}
 .ticket-limit-block{display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--line);padding-top:13px}.ticket-limit-row{display:grid;grid-template-columns:1fr 1fr auto auto;gap:10px;align-items:end}.ticket-limit-row label{margin:0}.ticket-limit-row .checkbox-line{align-self:center;white-space:nowrap}@media(max-width:900px){.ticket-limit-row{grid-template-columns:1fr 1fr}.ticket-limit-row .checkbox-line{align-self:start}}
+
+.data-plane-panel{display:flex;flex-direction:column;gap:12px;padding:14px}.data-plane-status-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.data-plane-form{display:grid;grid-template-columns:1fr 1fr 1.3fr;gap:10px}.data-plane-actions{display:flex;align-items:center;gap:9px;flex-wrap:wrap}.data-plane-actions .hint{flex:1;min-width:220px}@media(max-width:900px){.data-plane-form{grid-template-columns:1fr}}

@@ -949,19 +949,19 @@ def test_registration_payload_exposes_all_delivery_methods(client):
 def test_proxy_credentials_are_configurable_and_required(client):
     runtime = client.app.state.runtime
     proxy = runtime.proxy
-    proxy.configure(port=19088, username="socks-user", password="socks-pass")
-    assert proxy.info()["username"] == "socks-user"
-    assert proxy.info()["password"] == "socks-pass"
-    assert proxy.check_credentials("socks-user", "socks-pass") == (True, "")
-    assert proxy.check_credentials("socks-user:beacon-1", "socks-pass") == (True, "beacon-1")
-    assert proxy.check_credentials("wrong-user", "socks-pass")[0] is False
-    assert proxy.check_credentials("socks-user", "wrong-pass")[0] is False
+    proxy.configure(port=19088, username="test-user", password="test-password")
+    assert proxy.info()["username"] == "test-user"
+    assert proxy.info()["password"] == "test-password"
+    assert proxy.check_credentials("test-user", "test-password") == (True, "")
+    assert proxy.check_credentials("test-user:beacon-1", "test-password") == (True, "beacon-1")
+    assert proxy.check_credentials("wrong-user", "test-password")[0] is False
+    assert proxy.check_credentials("test-user", "wrong-pass")[0] is False
     headers = {"Authorization": "Bearer test-token"}
-    started = client.post("/api/action", headers=headers, json={"action": "proxy.start", "args": {"port": 19088, "username": "socks-user", "password": "socks-pass"}})
+    started = client.post("/api/action", headers=headers, json={"action": "proxy.start", "args": {"port": 19088, "username": "test-user", "password": "test-password"}})
     assert started.status_code == 200
     data = started.json()["data"]
-    assert data["username"] == "socks-user"
-    assert data["password"] == "socks-pass"
+    assert data["username"] == "test-user"
+    assert data["password"] == "test-password"
     stopped = client.post("/api/action", headers=headers, json={"action": "proxy.stop", "args": {}})
     assert stopped.status_code == 200
 

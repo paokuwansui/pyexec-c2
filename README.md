@@ -1,7 +1,9 @@
 # pyexec2
 
 pyexec2 是一个插件优先、文件存储驱动的 Python C2 / 远程 Python 执行平台，仅用于授权的安全测试和实验环境。
-
+<img width="1260" height="686" alt="屏幕截图 2026-11-27 024233" src="https://github.com/user-attachments/assets/a648bc52-5cd5-4f49-90ea-c014c2a64c89" />
+<img width="1262" height="695" alt="屏幕截图 2026-11-27 022901" src="https://github.com/user-attachments/assets/7a4008db-ed0a-4fb2-8e10-cad7879c8a09" />
+<img width="1248" height="683" alt="屏幕截图 2026-11-27 024253" src="https://github.com/user-attachments/assets/a48e7bfc-9ab8-4691-af3c-fd4014636219" />
 ## 项目结构
 
 - `server_core/`：控制面、文件存储、Action 注册、任务引擎、监听器和代理网关。

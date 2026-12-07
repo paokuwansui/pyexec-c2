@@ -198,7 +198,7 @@ class PayloadBuilder:
         source = self._template(protocol).replace("CONFIG = __CONFIG_JSON__", config_init)
         prepared = self.pipeline.prepare(source, "payload", ref=payload_id, filename=f"<payload:{payload_id}>")
         source = prepared.source
-        public_base = (public_url or self.runtime.settings.payload_base_url).rstrip("/")
+        public_base = (public_url or self.runtime.data_plane.base_url).rstrip("/")
         download_url = f"{public_base}/p/{token}"
         # The public download is a self-decoding compressed/base64 launcher,
         # not the raw implant source. Transport traffic remains AEAD-sealed.

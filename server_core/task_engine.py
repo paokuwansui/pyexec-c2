@@ -158,9 +158,18 @@ class TaskEngine:
                 continue
             if beacon_id and record.get("beacon_id") != beacon_id:
                 continue
+            # Older task records may not have output/error copied into task.json.
+            # Merge the persisted result so offline Beacon history remains visible.
+            if not record.get("output") and not record.get("error"):
+                result = self.store.read_json(f"results/{directory.name}/result.json", default={}) or {}
+                if result:
+                    record = dict(record)
+                    record["output"] = result.get("output", "")
+                    record["error"] = result.get("error", "")
+                    record["result"] = result
             tasks.append(self._public(record))
         tasks.sort(key=lambda item: item.get("created_at", ""), reverse=True)
-        return tasks[:limit]
+        return tasks[:max(1, int(limit))]
 
     def get_task(self, task_id: str) -> dict:
         record = self.store.read_json(f"tasks/{task_id}/task.json")

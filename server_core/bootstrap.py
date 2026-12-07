@@ -22,7 +22,7 @@ def main() -> None:
     print(" PyExec2 Rebuild — server")
     print(f" Workdir: {settings.workdir}")
     print(f" Listen:  {settings.host}:{settings.port}")
-    print(f" Payload: {settings.payload_base_url} (separate process)")
+    print(" Data:    configure in File Manager (managed listener)")
     print(f" Human:   {settings.token}")
     print(f" AI Work: {settings.ai_token}")
     print(f" AI Appr: {settings.ai_approval_token}")

@@ -438,7 +438,7 @@ class FileManager:
         ticket = dict(ticket)
         path = ticket.get("url_path") or self.store.url_path_for_record(ticket)
         ticket["url_path"] = path
-        ticket["url"] = f"{self.runtime.settings.payload_base_url}{path}"
+        ticket["url"] = f"{self.runtime.data_plane.base_url}{path}"
         return ticket
 
     def list_tickets(self) -> list[dict]:
@@ -473,7 +473,7 @@ class FileManager:
         return {"deleted": ticket_id}
 
     def _public_url(self, url_path: str) -> str:
-        return f"{self.runtime.settings.payload_base_url}{url_path}"
+        return f"{self.runtime.data_plane.base_url}{url_path}"
 
     def _allowed_ips(self, source_ip: str) -> list[str]:
         settings = self.store.get_settings()
@@ -482,7 +482,7 @@ class FileManager:
             allowed = [source_ip] if source_ip else []
         try:
             from urllib.parse import urlsplit
-            host = urlsplit(self.runtime.settings.payload_base_url).hostname
+            host = urlsplit(self.runtime.data_plane.base_url).hostname
             if host in {"127.0.0.1", "localhost", "::1"} and "127.0.0.1" not in allowed:
                 allowed.append("127.0.0.1")
         except Exception:
