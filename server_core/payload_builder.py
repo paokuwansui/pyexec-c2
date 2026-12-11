@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import secrets
+import urllib.parse
+import time
 import zlib
 from pathlib import Path
 
@@ -131,6 +133,7 @@ class PayloadBuilder:
         beacon_id: str | None = None,
         token: str | None = None,
         fallback_after_seconds: float = 300.0,
+        ttl_seconds: int = 0,
     ) -> dict:
         listener = self.runtime.listeners.get(listener_id)
         if listener.get("status") != "listening" and listener.get("status") != "starting":
@@ -149,12 +152,21 @@ class PayloadBuilder:
             public_host = bind_host
         port = int(listener["port"])
         protocol = listener["protocol"]
+        listener_options = listener.get("options") or {}
+        dns_domain = str(listener_options.get("dns_domain") or listener.get("dns_domain") or "")
+        dns_resolver = str(listener_options.get("dns_resolver") or "")
+        dns_resolver_port = int(listener_options.get("dns_resolver_port") or 53)
         fast_interval = max(1.0, min(float(fast_interval), 600.0))
         slow_interval = max(fast_interval, min(float(slow_interval), 3600.0))
         finish_delay = max(0.0, min(float(finish_delay), 300.0))
         jitter = max(0.0, min(float(jitter), 0.9))
         max_concurrent_tasks = max(1, min(int(max_concurrent_tasks), 64))
         fallback_after_seconds = max(5.0, min(float(fallback_after_seconds), 86400.0))
+        try:
+            ttl_value = int(ttl_seconds or 0)
+        except (TypeError, ValueError):
+            ttl_value = 0
+        expires_at = 0 if ttl_value <= 0 else time.time() + max(30, ttl_value)
         initial_interval = float(initial_interval if initial_interval is not None else fast_interval)
         initial_interval = max(fast_interval, min(initial_interval, slow_interval))
         settings = {
@@ -187,6 +199,9 @@ class PayloadBuilder:
             "max_concurrent_tasks": max_concurrent_tasks,
             "fallback_after_seconds": fallback_after_seconds,
             "listener_id": listener_id,
+            "dns_domain": dns_domain,
+            "dns_resolver": dns_resolver,
+            "dns_resolver_port": dns_resolver_port,
         }
         if protocol == "https":
             cert_path = self.runtime.settings.config_dir / "server.crt"
@@ -199,6 +214,9 @@ class PayloadBuilder:
         prepared = self.pipeline.prepare(source, "payload", ref=payload_id, filename=f"<payload:{payload_id}>")
         source = prepared.source
         public_base = (public_url or self.runtime.data_plane.base_url).rstrip("/")
+        parsed_public = urllib.parse.urlsplit(public_base)
+        if parsed_public.scheme not in {"http", "https"} or not parsed_public.hostname or any(char in public_base for char in "\r\n\"'`;"):
+            raise PayloadError("public_url must be a safe http/https URL")
         download_url = f"{public_base}/p/{token}"
         # The public download is a self-decoding compressed/base64 launcher,
         # not the raw implant source. Transport traffic remains AEAD-sealed.
@@ -223,6 +241,8 @@ class PayloadBuilder:
             "replay_protection": True,
             "download_url": download_url,
             "created_at": now_iso(),
+            "expires_at": expires_at,
+            "revoked": False,
             "size": len(launcher.encode("utf-8")),
             "original_hash": prepared.original_hash,
             "stripped_hash": prepared.stripped_hash,
@@ -237,7 +257,6 @@ class PayloadBuilder:
             "obfuscation_rounds": 0,
             "methods": methods,
             "obfuscated_download_url": self._with_variant(download_url, "obfuscated"),
-            "downloads": 0,
             "settings": settings,
         }
         # Payload workshop is intentionally transient: the active payload is
@@ -262,6 +281,10 @@ class PayloadBuilder:
             return
         directory = Path(runtime_dir) / "active_payloads"
         directory.mkdir(parents=True, exist_ok=True)
+        try:
+            directory.chmod(0o700)
+        except OSError:
+            pass
         path = directory / f"{token}.json"
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"record": record, "source": source}, ensure_ascii=False), encoding="utf-8")
@@ -335,4 +358,5 @@ class PayloadBuilder:
 
     @staticmethod
     def public(record: dict) -> dict:
-        return {k: v for k, v in record.items() if k != "key_b64" and not k.startswith("_")}
+        private_fields = {"key_b64", "dh_private"}
+        return {k: v for k, v in record.items() if k not in private_fields and not k.startswith("_")}

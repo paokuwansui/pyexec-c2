@@ -11,7 +11,7 @@ PLUGIN = {
     "description": "Base32 TXT DNS transport for small encrypted frames",
 }
 
-DOMAIN = "c2.local"
+DEFAULT_DOMAIN = "c2.local"
 
 
 def _parse_question(data):
@@ -50,6 +50,9 @@ class DnsProtocol(asyncio.DatagramProtocol):
         self.runtime = runtime
         self.listener = listener
         self.transport = None
+        options = listener.get("options") or {}
+        domain = str(options.get("dns_domain") or listener.get("dns_domain") or DEFAULT_DOMAIN).strip().strip(".").lower()
+        self.domain_labels = [part for part in domain.split(".") if part]
 
     def connection_made(self, transport):
         self.transport = transport
@@ -57,9 +60,12 @@ class DnsProtocol(asyncio.DatagramProtocol):
     def datagram_received(self, data, addr):
         try:
             qid, labels, qtype, qclass, _ = _parse_question(data)
-            if not labels or labels[-2:] != ["c2", "local"]:
+            labels = [str(part).lower() for part in labels]
+            if not self.domain_labels or len(labels) <= len(self.domain_labels):
                 return
-            body_labels = labels[:-2]
+            if labels[-len(self.domain_labels):] != self.domain_labels:
+                return
+            body_labels = labels[:-len(self.domain_labels)]
             if len(body_labels) < 2:
                 return
             total = int(body_labels[0])

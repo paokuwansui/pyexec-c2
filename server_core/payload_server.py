@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 import uvicorn
@@ -26,11 +27,9 @@ def create_payload_app(runtime_dir: Path) -> FastAPI:
         config_path = runtime_dir / "data_plane" / "service.json"
         try:
             config = json.loads(config_path.read_text(encoding="utf-8"))
-            return bool(config.get("enabled", True))
+            return bool(config.get("enabled", False))
         except Exception:
-            # Direct payload_server tests and legacy startup without a managed
-            # service record remain available.
-            return True
+            return False
 
     @app.get("/p/{token}")
     def payload(token: str, request: Request, variant: str = "normal"):
@@ -52,6 +51,8 @@ def create_payload_app(runtime_dir: Path) -> FastAPI:
         if data is None:
             return Response(status_code=401)
         record = data.get("record") or {}
+        if record.get("revoked") or (float(record.get("expires_at") or 0) and float(record["expires_at"]) <= time.time()):
+            return Response(status_code=401)
         if variant == "obfuscated":
             source = record.get("_obfuscated_launcher")
         else:
@@ -85,9 +86,17 @@ def create_payload_app(runtime_dir: Path) -> FastAPI:
         try:
             if not path.resolve().is_relative_to(file_store.blobs_dir.resolve()):
                 return Response(status_code=401)
+            max_bytes = int(ticket.get("max_bytes") or 0)
+            if max_bytes > 0 and path.stat().st_size > max_bytes:
+                return Response(status_code=401)
         except Exception:
             return Response(status_code=401)
-        file_store.consume_ticket(token)
+        reservation = file_store.reserve_ticket(token)
+        if not reservation:
+            return Response(status_code=401)
+        _, reservation_id = reservation
+        if not file_store.commit_ticket(token, reservation_id):
+            return Response(status_code=401)
         return FileResponse(
             path,
             media_type="application/octet-stream",
@@ -114,10 +123,14 @@ def create_payload_app(runtime_dir: Path) -> FastAPI:
         content_length = request.headers.get("content-length")
         if content_length:
             try:
-                if int(content_length) > max_bytes:
+                if max_bytes and int(content_length) > max_bytes:
                     return Response(status_code=401)
             except ValueError:
                 return Response(status_code=401)
+        reservation = file_store.reserve_ticket(token)
+        if not reservation:
+            return Response(status_code=401)
+        ticket, reservation_id = reservation
         raw_name = request.headers.get("x-file-name") or request.headers.get("content-disposition") or "upload"
         if "filename=" in raw_name:
             raw_name = raw_name.split("filename=", 1)[1].strip().strip('\"')
@@ -154,7 +167,9 @@ def create_payload_app(runtime_dir: Path) -> FastAPI:
                 folder=folder,
                 filename=storage_filename,
             )
-            file_store.consume_ticket(token)
+            if not file_store.commit_ticket(token, reservation_id):
+                file_store.delete_artifact(artifact["artifact_id"])
+                return Response(status_code=401)
             return JSONResponse({
                 "ok": True,
                 "artifact_id": artifact["artifact_id"],
@@ -165,6 +180,7 @@ def create_payload_app(runtime_dir: Path) -> FastAPI:
             })
         except Exception:
             temp.unlink(missing_ok=True)
+            file_store.release_ticket(token, reservation_id)
             return Response(status_code=401)
 
     @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])

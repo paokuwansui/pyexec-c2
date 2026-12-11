@@ -1,6 +1,7 @@
 {
   "name": "pyexec2-rebuild-web",
   "private": true,
+  "engines": { "node": ">=20.19.0" },
   "version": "0.1.0",
   "type": "module",
   "scripts": {

@@ -7,6 +7,7 @@ import json
 import re
 import secrets
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,9 @@ from .payload_builder import _DH_GENERATOR, _DH_PRIME, PayloadBuilder
 
 class OnboardingError(Exception):
     pass
+
+
+MAX_REGISTRATION_INSTANCES = 4294967295
 
 
 class OnboardingManager:
@@ -136,6 +140,14 @@ class OnboardingManager:
                 allow_pattern = pattern
             elif old_type.endswith("_deny"):
                 deny_pattern = pattern
+        for label, pattern in (("allow_pattern", allow_pattern), ("deny_pattern", deny_pattern)):
+            if len(pattern) > 2048:
+                raise OnboardingError(f"{label} is too long")
+            if pattern:
+                try:
+                    re.compile(pattern)
+                except re.error as exc:
+                    raise OnboardingError(f"invalid {label}: {exc}") from exc
         normalized = {
             "id": str(item.get("id") or ""),
             "name": str(item.get("name") or ""),
@@ -146,8 +158,11 @@ class OnboardingManager:
         }
         threshold_value = item.get("threshold_value", item.get("min_value", item.get("value", None)))
         if threshold_value not in (None, ""):
+            operator = str(item.get("threshold_operator") or ">=")
+            if operator not in {">=", "<=", ">", "<", "==", "!="}:
+                raise OnboardingError("invalid threshold_operator")
             normalized["threshold_value"] = threshold_value
-            normalized["threshold_operator"] = str(item.get("threshold_operator") or ">=")
+            normalized["threshold_operator"] = operator
         if normalized["id"] == "path_deny_common_sandbox" and "\x08" in normalized["deny_pattern"]:
             normalized["deny_pattern"] = r"(?i)/(sandbox|sample|analysis|malware|sandboxie|wine/drive_c/users/)(?:/|$)"
         return normalized
@@ -173,6 +188,8 @@ class OnboardingManager:
         rules = self._rules()
         item = self._normalize_rule(rule)
         item["id"] = str(item.get("id") or new_id("rule_"))
+        if any(existing.get("id") == item["id"] for existing in rules):
+            raise OnboardingError("rule id already exists")
         rules.append(item)
         self.store.update(lambda data: data.update({"rules": rules, "rules_initialized": True}))
         return item
@@ -188,31 +205,43 @@ class OnboardingManager:
         raise OnboardingError("rule not found")
 
     def delete_rule(self, rule_id: str) -> dict:
-        rules = [item for item in self._rules() if item.get("id") != rule_id]
-        self.store.update(lambda data: data.update({"rules": rules, "rules_initialized": True}))
-        return {"deleted": rule_id, "count": len(rules)}
+        rules = self._rules()
+        remaining = [item for item in rules if item.get("id") != rule_id]
+        if len(remaining) == len(rules):
+            raise OnboardingError("rule not found")
+        self.store.update(lambda data: data.update({"rules": remaining, "rules_initialized": True}))
+        return {"deleted": rule_id, "count": len(remaining)}
 
-    def list_registrations(self) -> list[dict]:
+    def list_registrations(self, include_secrets: bool = True) -> list[dict]:
         data = self.store.load()
+        hidden = {"deployment_token_hash", "one_time_token_hash", "dh_private"}
+        if not include_secrets:
+            hidden |= {"registration_id", "instance_token", "client_pub", "probes", "beacon_id", "client_ip"}
         items = []
         for key in ("registrations", "one_time"):
             for item in (data.get(key) or {}).values():
                 if isinstance(item, dict):
-                    items.append({k: v for k, v in item.items() if k not in {"deployment_token_hash", "one_time_token_hash", "dh_private"}})
+                    items.append({k: v for k, v in item.items() if k not in hidden})
         items.sort(key=lambda item: item.get("created_at", ""), reverse=True)
         return items
 
     # ---------------- bootstrap download records ----------------
-    def _write_download(self, token: str, source: str, kind: str, methods: dict | None = None) -> None:
+    def _write_download(self, token: str, source: str, kind: str, methods: dict | None = None, expires_at: float = 0) -> None:
         record = {
             "id": new_id("pl_") if False else token,
             "token": token,
             "name": "注册载荷" if kind == "registration" else "一次性载荷",
             "payload_type": kind,
+            "expires_at": expires_at,
+            "revoked": False,
             "_normal_launcher": source,
             "download_url": f"{self.runtime.data_plane.base_url}/p/{token}",
             "methods": methods or {},
         }
+        try:
+            self.download_dir.chmod(0o700)
+        except OSError:
+            pass
         path = self.download_dir / f"{token}.json"
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"record": record, "source": source}, ensure_ascii=False), encoding="utf-8")
@@ -251,7 +280,8 @@ class OnboardingManager:
         return f"{scheme}://{host}:{int(listener['port'])}"
 
     def _create_download(self, *, kind: str, stage2_listener_id: str, name: str,
-                         max_instances: int, settings: dict, mode: str = "registration") -> dict:
+                         max_instances: int, settings: dict, mode: str = "registration",
+                         ttl_seconds: int = 0) -> dict:
         stage2 = self._listener(stage2_listener_id)
         deployment_id = new_id("dep_")
         deployment_token = secrets.token_urlsafe(32)
@@ -259,10 +289,17 @@ class OnboardingManager:
         dh_server_pub = pow(_DH_GENERATOR, dh_private, _DH_PRIME)
         one_time_id = new_id("fork_") if kind == "fork" else new_id("onetime_") if kind == "one_time" else ""
         one_time_token = secrets.token_urlsafe(32) if kind in {"one_time", "fork"} else ""
+        try:
+            ttl_value = int(ttl_seconds or 0)
+        except (TypeError, ValueError):
+            ttl_value = 0
+        expires_at = 0 if ttl_value <= 0 else time.time() + max(30, ttl_value)
         mode = "fork" if kind == "fork" else "one_time" if kind == "one_time" else "registration"
         record = {
             "id": deployment_id,
             "deployment_id": deployment_id,
+            "key_id": one_time_id if mode in {"one_time", "fork"} else deployment_id,
+            "one_time_id": one_time_id,
             "mode": mode,
             "name": name,
             "created_at": now_iso(),
@@ -270,7 +307,8 @@ class OnboardingManager:
             "one_time_id": one_time_id,
             "one_time_token_hash": hashlib.sha256(one_time_token.encode()).hexdigest() if one_time_token else "",
             "used_instances": 0,
-            "max_instances": max(1, int(max_instances or 3)),
+            "max_instances": max(1, min(MAX_REGISTRATION_INSTANCES, int(max_instances if max_instances is not None else 3))),
+            "expires_at": expires_at,
             "revoked": False,
             "stage2_listener_id": stage2_listener_id,
             "stage2_protocol": stage2.get("protocol"),
@@ -282,19 +320,31 @@ class OnboardingManager:
             "dh_server_pub": str(dh_server_pub),
             "settings": settings,
         }
+        stage2_options = stage2.get("options") or {}
         config = {
             "mode": mode,
-            "deployment_id": deployment_id,
-            "deployment_token": deployment_token,
+            "key_id": one_time_id if mode in {"one_time", "fork"} else deployment_id,
             "beacon_id": one_time_id,
-            "one_time_token": one_time_token,
             "protocol": stage2.get("protocol"),
             "host": stage2.get("public_host") or stage2.get("host") or "127.0.0.1",
             "port": int(stage2["port"]),
             "dh_prime": str(_DH_PRIME),
             "dh_generator": _DH_GENERATOR,
             "dh_server_pub": str(dh_server_pub),
+            "dns_domain": str(stage2_options.get("dns_domain") or stage2.get("dns_domain") or ""),
+            "dns_resolver": str(stage2_options.get("dns_resolver") or ""),
+            "dns_resolver_port": int(stage2_options.get("dns_resolver_port") or 53),
         }
+        if mode in {"one_time", "fork"}:
+            config["one_time_id"] = one_time_id
+            config["one_time_token"] = one_time_token
+        else:
+            config["deployment_id"] = deployment_id
+            config["deployment_token"] = deployment_token
+        if str(stage2.get("protocol")).lower() == "https":
+            cert_path = self.runtime.settings.config_dir / "server.crt"
+            if cert_path.exists():
+                config["tls_ca_pem"] = cert_path.read_text(encoding="utf-8")
         source = self._bootstrap_source(config)
         launcher = self._launcher(source)
         download_token = secrets.token_urlsafe(24)
@@ -330,7 +380,7 @@ class OnboardingManager:
             "_direct_echo_launcher": "",
         }
         self.runtime.active_payloads[download_token] = transient
-        self._write_download(download_token, launcher, kind, methods=methods)
+        self._write_download(download_token, launcher, kind, methods=methods, expires_at=expires_at)
         self.store.update(lambda data: data.setdefault("deployments", {}).__setitem__(deployment_id, record))
         return {
             "ok": True,
@@ -358,12 +408,19 @@ class OnboardingManager:
             "max_concurrent_tasks": int(args.get("max_concurrent_tasks", 8)),
             "fallback_after_seconds": float(args.get("fallback_after_seconds", 300)),
         }
+        try:
+            max_instances = int(args.get("max_instances", 3))
+        except (TypeError, ValueError) as exc:
+            raise OnboardingError("max_instances must be a positive integer") from exc
+        if max_instances < 1 or max_instances > MAX_REGISTRATION_INSTANCES:
+            raise OnboardingError(f"max_instances must be between 1 and {MAX_REGISTRATION_INSTANCES}")
         return self._create_download(
             kind="registration",
             stage2_listener_id=str(args.get("listener_id", "")),
             name=str(args.get("name", "注册载荷")),
-            max_instances=int(args.get("max_instances", 3)),
+            max_instances=max_instances,
             settings=settings,
+            ttl_seconds=int(args.get("ttl_seconds", 0) or 0),
         )
 
     def generate_one_time_payload(self, args: dict) -> dict:
@@ -381,20 +438,30 @@ class OnboardingManager:
             name=str(args.get("name", "一次性载荷")),
             max_instances=1,
             settings=settings,
+            ttl_seconds=int(args.get("ttl_seconds", 0) or 0),
         )
 
     # ---------------- crypto / registration ----------------
     def _deployment_by_id(self, deployment_id: str) -> dict | None:
         return self.store.load().get("deployments", {}).get(deployment_id)
 
+    def _deployment_by_one_time_id(self, one_time_id: str) -> dict | None:
+        for record in (self.store.load().get("deployments") or {}).values():
+            if isinstance(record, dict) and str(record.get("one_time_id", "")) == str(one_time_id):
+                return record
+        return None
+
     def _key(self, deployment: dict, client_pub: str) -> bytes:
         try:
             client_value = int(client_pub)
-            shared = pow(client_value, int(deployment["dh_private"]), int(deployment["dh_prime"]))
+            prime = int(deployment["dh_prime"])
+            if not 1 < client_value < prime - 1:
+                raise ValueError("client public key out of range")
+            shared = pow(client_value, int(deployment["dh_private"]), prime)
         except Exception as exc:
             raise OnboardingError(f"invalid client public key: {exc}")
         return hashlib.sha256(
-            str(shared).encode("ascii") + b"reg-kx-v1" + str(deployment["deployment_id"]).encode("utf-8")
+            str(shared).encode("ascii") + b"reg-kx-v1" + str(deployment.get("key_id") or deployment["deployment_id"]).encode("utf-8")
         ).digest()
 
     def _seal_response(self, key: bytes, value: dict) -> dict:
@@ -435,34 +502,50 @@ class OnboardingManager:
 
     def register(self, query: dict, client_ip: str = "") -> dict:
         deployment_id = str(query.get("deployment_id", ""))
+        one_time_id = str(query.get("one_time_id", ""))
         client_pub = str(query.get("client_pub", ""))
         encoded = str(query.get("data", ""))
-        deployment = self._deployment_by_id(deployment_id)
+        deployment = self._deployment_by_one_time_id(one_time_id) if one_time_id else self._deployment_by_id(deployment_id)
         if not deployment or deployment.get("revoked"):
             return {"data": ""}
-        key = self._key(deployment, client_pub)
+        expires_at = float(deployment.get("expires_at") or 0)
+        if expires_at and expires_at <= time.time():
+            return {"data": ""}
+        deployment_id = str(deployment.get("deployment_id", ""))
+        try:
+            key = self._key(deployment, client_pub)
+        except OnboardingError:
+            return {"data": ""}
         try:
             inner = self._decrypt(key, encoded)
         except Exception:
             return {"data": ""}
-        if str(inner.get("deployment_id", "")) != deployment_id:
+        if one_time_id:
+            if str(inner.get("one_time_id", "")) != one_time_id:
+                return self._seal_response(key, {"phase": "rejected", "checks": [{"name": "one-time identity", "passed": False}]})
+        elif str(inner.get("deployment_id", "")) != deployment_id:
             return self._seal_response(key, {"phase": "rejected", "checks": [{"name": "deployment", "passed": False}]})
-        inner_token = str(inner.get("deployment_token", ""))
-        expected = str(deployment.get("deployment_token_hash", ""))
-        if not expected or not hmac.compare_digest(expected, hashlib.sha256(inner_token.encode()).hexdigest()):
-            if deployment.get("mode") not in {"one_time", "fork"}:
+        try:
+            sent_at = float(inner.get("sent_at", 0) or 0)
+        except (TypeError, ValueError):
+            sent_at = 0
+        nonce = str(inner.get("nonce", ""))
+        if not nonce or len(nonce) < 16 or abs(time.time() - sent_at) > 300:
+            return self._seal_response(key, {"phase": "rejected", "checks": [{"name": "nonce/timestamp", "passed": False}]})
+        if deployment.get("mode") == "registration":
+            inner_token = str(inner.get("deployment_token", ""))
+            expected = str(deployment.get("deployment_token_hash", ""))
+            if not expected or not hmac.compare_digest(expected, hashlib.sha256(inner_token.encode()).hexdigest()):
                 return self._seal_response(key, {"phase": "rejected", "checks": [{"name": "deployment token", "passed": False}]})
-        if deployment.get("mode") in {"registration", "fork"} and int(deployment.get("used_instances", 0)) >= int(deployment.get("max_instances", 1)):
-            return self._seal_response(key, {"phase": "rejected", "checks": [{"name": "instance limit", "passed": False}]})
-        if deployment.get("mode") in {"one_time", "fork"}:
+        else:
             one_time_token = str(inner.get("one_time_token", ""))
             expected_one = str(deployment.get("one_time_token_hash", ""))
             if not expected_one or not hmac.compare_digest(expected_one, hashlib.sha256(one_time_token.encode()).hexdigest()):
                 return self._seal_response(key, {"phase": "rejected", "checks": [{"name": "one-time token", "passed": False}]})
-        registration_id = new_id("reg_")
         rules = self._rules()
         probe_rules = [rule for rule in rules if rule.get("plugin") != "onboard_ip" and rule.get("enabled", True)]
         probe = self._probe_code_for_rules(probe_rules)
+        registration_id = new_id("reg_")
         registration = {
             "registration_id": registration_id,
             "deployment_id": deployment_id,
@@ -476,7 +559,34 @@ class OnboardingManager:
             "probes": probe["probes"],
             "online_attempted": False,
         }
-        self.store.update(lambda data: data.setdefault("registrations", {}).__setitem__(registration_id, registration))
+        def reserve_registration(stored):
+            dep = stored.setdefault("deployments", {}).get(deployment_id)
+            if not dep or dep.get("revoked"):
+                return False
+            nonces = dict(dep.get("onboarding_nonces") or {})
+            now_ts = time.time()
+            nonces = {key: value for key, value in nonces.items() if isinstance(value, (int, float)) and now_ts - value <= 600}
+            if nonce in nonces:
+                return False
+            max_instances = max(1, min(MAX_REGISTRATION_INSTANCES, int(dep.get("max_instances", 1))))
+            if dep.get("mode") in {"one_time", "fork"}:
+                if dep.get("one_time_consumed_at"):
+                    return False
+            active = [
+                item for item in (stored.get("registrations") or {}).values()
+                if item.get("deployment_id") == deployment_id and item.get("status") in {"pending_verify", "verified", "online"}
+            ]
+            if len(active) >= max_instances:
+                return False
+            nonces[nonce] = now_ts
+            dep["onboarding_nonces"] = nonces
+            if dep.get("mode") in {"one_time", "fork"}:
+                dep["one_time_consumed_at"] = now_iso()
+                dep["one_time_consumed_nonce"] = nonce
+            stored.setdefault("registrations", {})[registration_id] = registration
+            return True
+        if not self.store.update(reserve_registration):
+            return self._seal_response(key, {"phase": "rejected", "checks": [{"name": "instance limit", "passed": False}]})
         return self._seal_response(key, {
             "phase": "verify",
             "registration_id": registration_id,
@@ -491,10 +601,15 @@ class OnboardingManager:
         registration = (data.get("registrations") or {}).get(registration_id)
         if not registration or registration.get("status") != "pending_verify":
             return {"data": ""}
-        deployment = self._deployment_by_id(str(registration.get("deployment_id", "")))
-        if not deployment:
+        if not hmac.compare_digest(str(client_pub), str(registration.get("client_pub", ""))):
             return {"data": ""}
-        key = self._key(deployment, client_pub)
+        deployment = self._deployment_by_id(str(registration.get("deployment_id", "")))
+        if not deployment or deployment.get("revoked") or (float(deployment.get("expires_at") or 0) and float(deployment["expires_at"]) <= time.time()):
+            return {"data": ""}
+        try:
+            key = self._key(deployment, client_pub)
+        except OnboardingError:
+            return {"data": ""}
         try:
             inner = self._decrypt(key, str(body.get("data", "")))
         except Exception:
@@ -543,25 +658,29 @@ class OnboardingManager:
         registration = (data.get("registrations") or {}).get(registration_id)
         if not registration or registration.get("status") != "verified" or registration.get("online_attempted"):
             return {"data": ""}
-        deployment = self._deployment_by_id(str(registration.get("deployment_id", "")))
-        if not deployment or deployment.get("revoked"):
+        if not hmac.compare_digest(str(client_pub), str(registration.get("client_pub", ""))):
             return {"data": ""}
-        key = self._key(deployment, client_pub)
+        deployment = self._deployment_by_id(str(registration.get("deployment_id", "")))
+        if not deployment or deployment.get("revoked") or (float(deployment.get("expires_at") or 0) and float(deployment["expires_at"]) <= time.time()):
+            return {"data": ""}
+        try:
+            key = self._key(deployment, client_pub)
+        except OnboardingError:
+            return {"data": ""}
         try:
             inner = self._decrypt(key, str(body.get("data", "")))
         except Exception:
             return {"data": ""}
         if str(inner.get("beacon_id", "")) != str(registration.get("beacon_id", "")) or str(inner.get("instance_token", "")) != str(registration.get("instance_token", "")):
             return self._seal_response(key, {"phase": "rejected", "registration_id": registration_id, "checks": [{"name": "identity", "passed": False}]})
-        # Mark the one and only online attempt before generating the real payload.
-        def mark_attempt(stored):
-            item = stored.setdefault("registrations", {}).get(registration_id)
-            if item:
-                item["online_attempted"] = True
-                item["online_attempted_at"] = now_iso()
-        self.store.update(mark_attempt)
         result = self._issue_stage2(registration, deployment, client_ip)
         if result.get("phase") == "online":
+            def mark_online_success(stored):
+                item = stored.setdefault("registrations", {}).get(registration_id)
+                if item:
+                    item["online_attempted"] = True
+                    item["online_attempted_at"] = now_iso()
+            self.store.update(mark_online_success)
             self._complete_registration(registration_id, result)
         return self._seal_response(key, result)
 
@@ -583,6 +702,28 @@ class OnboardingManager:
                     deployment["revoked"] = True
                     deployment["used_at"] = now_iso()
         self.store.update(update)
+
+    def cleanup_stale(self, max_age_seconds: int = 86400) -> int:
+        cutoff = time.time() - max(60, int(max_age_seconds))
+        removed = 0
+        def cleanup(data):
+            nonlocal removed
+            keep = {}
+            for registration_id, item in (data.get("registrations") or {}).items():
+                if item.get("status") not in {"pending_verify", "verify_rejected"}:
+                    keep[registration_id] = item
+                    continue
+                try:
+                    created = datetime.fromisoformat(str(item.get("created_at", ""))).timestamp()
+                except Exception:
+                    created = time.time()
+                if created < cutoff:
+                    removed += 1
+                else:
+                    keep[registration_id] = item
+            data["registrations"] = keep
+        self.store.update(cleanup)
+        return removed
 
     def provision_fork(self, parent_payload: dict) -> dict:
         """Create a one-time bootstrap that re-runs the full registration flow."""

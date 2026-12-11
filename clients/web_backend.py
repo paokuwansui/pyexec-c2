@@ -3,11 +3,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hmac
+import http.client
+import ipaddress
 import json
 import hashlib
 import os
 import re
 import secrets
+import socket
 import threading
 import time
 import unicodedata
@@ -32,6 +35,7 @@ AI_AGENT_DIR = LOCAL_DATA / "ai_agent"
 AI_CONFIG_PATH = AI_AGENT_DIR / "config.json"
 AI_CONFIG_KEY_PATH = AI_AGENT_DIR / "config.key"
 AI_MEMORY_PATH = AI_AGENT_DIR / "memory.json"
+WEB_GATE_TOKEN_PATH = LOCAL_DATA / "web_gate_token.txt"
 NOTEBOOK_DIR = LOCAL_DATA / "notebooks"
 NOTEBOOKS_PATH = NOTEBOOK_DIR / "notebooks.json"
 DEFAULT_REDTEAM_NOTES_DIR = ROOT / "default_redteam_notes"
@@ -40,11 +44,62 @@ DEFAULT_REDTEAM_MARKER = NOTEBOOK_DIR / ".default_redteam_seeded_v1"
 DEFAULT_REDTEAM_SEED_VERSION = 2
 
 
+def load_web_gate_token() -> str:
+    token = os.environ.get("PYEXEC2_WEB_GATE_TOKEN", "").strip()
+    if token:
+        return token
+    try:
+        if WEB_GATE_TOKEN_PATH.exists():
+            token = WEB_GATE_TOKEN_PATH.read_text(encoding="utf-8").strip()
+            if token:
+                return token
+    except OSError:
+        pass
+    token = secrets.token_urlsafe(24)
+    WEB_GATE_TOKEN_PATH.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        WEB_GATE_TOKEN_PATH.parent.chmod(0o700)
+    except OSError:
+        pass
+    WEB_GATE_TOKEN_PATH.write_text(token + "\n", encoding="utf-8")
+    try:
+        WEB_GATE_TOKEN_PATH.chmod(0o600)
+    except OSError:
+        pass
+    return token
+
+
+def safe_server_url(server: str) -> bool:
+    try:
+        parsed = urllib.parse.urlsplit(server)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return False
+        if os.environ.get("PYEXEC2_WEB_ALLOW_REMOTE") == "1":
+            return True
+        host = parsed.hostname
+        if host in {"localhost"}:
+            return True
+        addresses = {item[4][0] for item in socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)}
+        parsed_addresses = [ipaddress.ip_address(address) for address in addresses]
+        return bool(parsed_addresses) and all(
+            (item.is_private or item.is_loopback)
+            and not (item.is_link_local or item.is_multicast or item.is_reserved or item.is_unspecified)
+            for item in parsed_addresses
+        )
+    except Exception:
+        return False
+
+
 def load_config(args) -> tuple[str, str]:
     config_path = Path(args.config)
     cfg = {}
     if config_path.exists():
-        cfg = json.loads(config_path.read_text(encoding="utf-8"))
+        try:
+            cfg = json.loads(config_path.read_text(encoding="utf-8"))
+        except Exception:
+            cfg = {}
+    if not isinstance(cfg, dict):
+        cfg = {}
     server = args.server or cfg.get("server") or "http://127.0.0.1:61324"
     token = args.token or cfg.get("token") or ""
     return server.rstrip("/"), token
@@ -68,11 +123,56 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
         if f"/{web_gate_token}" in referer:
             return await call_next(request)
         return Response(status_code=401, content=b"")
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; connect-src 'self'; font-src 'self'; "
+            "frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+        )
+        return response
+    @app.middleware("http")
+    async def local_body_limit(request: Request, call_next):
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > 64 * 1024 * 1024:
+                    return Response(status_code=413, content=b"")
+            except ValueError:
+                return Response(status_code=400, content=b"")
+        return await call_next(request)
     cfg_path = Path(config_path).resolve()
     HISTORY_DIR.mkdir(parents=True, exist_ok=True)
     TEMPLATE_DIR.mkdir(parents=True, exist_ok=True)
     AI_AGENT_DIR.mkdir(parents=True, exist_ok=True)
     NOTEBOOK_DIR.mkdir(parents=True, exist_ok=True)
+    for directory in (LOCAL_DATA, HISTORY_DIR, TEMPLATE_DIR, AI_AGENT_DIR, NOTEBOOK_DIR, ROOT / "ai"):
+        try:
+            directory.chmod(0o700)
+        except OSError:
+            pass
+    for ai_dir in (ROOT / "ai",):
+        if ai_dir.exists():
+            for path in ai_dir.rglob("*"):
+                if path.is_file():
+                    try:
+                        path.chmod(0o600)
+                    except OSError:
+                        pass
+    try:
+        for path in LOCAL_DATA.rglob("*"):
+            try:
+                path.chmod(0o700 if path.is_dir() else 0o600)
+            except OSError:
+                continue
+    except OSError:
+        pass
 
     def safe_template_name(value: str) -> str:
         # Preserve Unicode names (for example Chinese template names), while
@@ -105,10 +205,47 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
                 pass
         return server.rstrip("/"), token
 
+    human_role_cache: dict[str, tuple[float, bool]] = {}
+
+    def _is_human_control_token(supplied: str) -> bool:
+        now = time.time()
+        cached = human_role_cache.get(supplied)
+        if cached and now - cached[0] < 60:
+            return cached[1]
+        active_server, _ = active_config()
+        try:
+            req = urllib.request.Request(active_server + "/api/session", headers={"Authorization": f"Bearer {supplied}"}, method="GET")
+            with urllib.request.urlopen(req, timeout=10) as response:
+                role = str(json.loads(response.read().decode("utf-8")).get("role", ""))
+            ok = role == "human"
+        except Exception:
+            ok = False
+        human_role_cache[supplied] = (now, ok)
+        return ok
+
     def require_local_auth(request: Request) -> None:
         _, active_token = active_config()
         supplied = request.headers.get("x-client-key", "")
-        if not active_token or not supplied or not hmac.compare_digest(supplied, active_token):
+        if not active_token or not supplied or not hmac.compare_digest(supplied, active_token) or not _is_human_control_token(supplied):
+            raise HTTPException(status_code=401, detail=None)
+
+    def require_human_auth(request: Request) -> None:
+        require_local_auth(request)
+        supplied = request.headers.get("x-client-key", "")
+        active_server, _ = active_config()
+        req = urllib.request.Request(
+            active_server + "/api/session",
+            headers={"Authorization": f"Bearer {supplied}"},
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as response:
+                role = str(json.loads(response.read().decode("utf-8")).get("role", ""))
+        except urllib.error.HTTPError as exc:
+            raise HTTPException(status_code=401 if exc.code == 401 else 502, detail=None)
+        except Exception:
+            raise HTTPException(status_code=502, detail=None)
+        if role != "human":
             raise HTTPException(status_code=401, detail=None)
 
     @app.get("/api/config")
@@ -126,6 +263,35 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
         aliases = {"anthropic": "claude", "claude-code": "claude", "gemini": "openai", "google": "openai", "other": "openai"}
         value = aliases.get(value, value)
         return value if value in {"openai", "claude"} else "openai"
+
+    async def _proxy_upload_stream(request: Request, target_path: str, target_headers: dict):
+        active_server, active_token = active_config()
+        parsed = urllib.parse.urlsplit(active_server)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return JSONResponse({"ok": False, "error": "invalid control server"}, status_code=502)
+        length = request.headers.get("content-length")
+        if not length:
+            return JSONResponse({"ok": False, "error": "Content-Length is required for streaming upload"}, status_code=411)
+        conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+        conn = conn_cls(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80), timeout=300)
+        try:
+            conn.putrequest("POST", target_path)
+            headers = {"Authorization": f"Bearer {active_token}", "Content-Type": "application/octet-stream", **target_headers}
+            for key, value in headers.items():
+                if value != "":
+                    conn.putheader(key, str(value))
+            conn.putheader("Content-Length", str(length))
+            conn.endheaders()
+            async for chunk in request.stream():
+                if chunk:
+                    conn.send(chunk)
+            response = conn.getresponse()
+            data = response.read()
+            return Response(data, status_code=response.status, media_type=response.headers.get("content-type", "application/json"))
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+        finally:
+            conn.close()
 
     def ai_fernet() -> Fernet:
         AI_AGENT_DIR.mkdir(parents=True, exist_ok=True)
@@ -169,6 +335,10 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
         except OSError:
             pass
         os.replace(tmp_path, AI_CONFIG_PATH)
+        try:
+            AI_CONFIG_PATH.chmod(0o600)
+        except OSError:
+            pass
 
     def normalize_memory_item(item: dict) -> dict:
         raw_text = str(item.get("text") or item.get("content") or "")
@@ -200,6 +370,10 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
             AI_MEMORY_PATH.chmod(0o600)
         except OSError:
             pass
+        try:
+            AI_MEMORY_PATH.chmod(0o600)
+        except OSError:
+            pass
 
     def ai_memory_text(items: list[dict]) -> str:
         return "\n\n".join(
@@ -219,7 +393,7 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
             "model": config.get("model", "deepseek-flash"),
             "thinking": config.get("thinking", "max"),
             "compat_mode": normalize_compat_mode(config.get("compat_mode", "openai")),
-            "approval_mode": str(config.get("approval_mode") or "ai") if str(config.get("approval_mode") or "ai") in {"human", "ai", "none"} else "ai",
+            "approval_mode": str(config.get("approval_mode") or "ai") if str(config.get("approval_mode") or "ai") in {"human", "ai"} else "ai",
             "role_prompt": config.get("role_prompt", ""),
             "api_key_set": bool(key),
             "api_key_hint": (key[-4:] if key else ""),
@@ -240,7 +414,7 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
             if field in body:
                 config[field] = str(body.get(field, ""))
         if "approval_mode" in body:
-            config["approval_mode"] = str(body.get("approval_mode") or "ai") if str(body.get("approval_mode") or "ai") in {"human", "ai", "none"} else "ai"
+            config["approval_mode"] = str(body.get("approval_mode") or "ai") if str(body.get("approval_mode") or "ai") in {"human", "ai"} else "ai"
         if "compat_mode" in body:
             config["compat_mode"] = normalize_compat_mode(body.get("compat_mode"))
         if body.get("api_key"):
@@ -564,11 +738,19 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
         except Exception:
             return ""
 
-    def _c2_tool(action: str, args: dict, use_human: bool = False, note: str = "") -> dict:
+    def _ai_approval_token() -> str:
+        try:
+            cfg = json.loads((ROOT / "ai" / "approval_config.json").read_text(encoding="utf-8"))
+            return str(cfg.get("token") or "").strip()
+        except Exception:
+            return ""
+
+    def _c2_tool(action: str, args: dict, use_human: bool = False, note: str = "", use_approval: bool = False) -> dict:
         active_server, human_token = active_config()
+        approval_token = _ai_approval_token()
         # AI Agent actions use the AI worker token so server-side per_action
         # approval policy actually applies. They must not inherit human bypass.
-        active_token = human_token if use_human else _ai_worker_token()
+        active_token = human_token if use_human else (approval_token if use_approval else _ai_worker_token())
         if not active_token:
             return {"status": "error", "error": "AI Worker token is not configured in clients/ai/config.json"}
         req = urllib.request.Request(
@@ -588,9 +770,13 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
         if not approval_id:
             return {"status": "error", "error": "approval id missing"}
         run["waiting_approval"] = approval
+        _approval_deadline = time.time() + float(run.get("approval_timeout", 900))
         if emit:
             emit({"type": "approval_wait", "approval": approval, "message": "等待人工审批，审批通过后自动继续执行"})
         while not run.get("abort"):
+            if time.time() > _approval_deadline:
+                run["waiting_approval"] = None
+                return {"status": "error", "error": "approval wait timeout", "timed_out": True, "approval": approval}
             shown = _c2_tool("approval.show", {"approval_id": approval_id})
             record = shown.get("data") if shown.get("status") == "ok" else None
             if isinstance(record, dict) and record.get("status") in {"approved", "rejected", "failed"}:
@@ -635,6 +821,19 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
             run["thinking"].append(text)
             if emit: emit({"type": "thinking", "text": text})
 
+    def _track_agent_refs(run: dict, value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in {"task_id", "id"} and isinstance(item, str) and item.startswith("task_") and item not in run["task_ids"]:
+                    run["task_ids"].append(item)
+                if key == "beacon_id" and isinstance(item, str) and item and item not in run["beacon_ids"]:
+                    run["beacon_ids"].append(item)
+                self_track = getattr(_track_agent_refs, "_dummy", None)
+                _track_agent_refs(run, item)
+        elif isinstance(value, list):
+            for item in value:
+                _track_agent_refs(run, item)
+
     def _agent_tool_result(run: dict, call: dict, approved: bool = True, emit=None) -> dict:
         fn = call.get("function") or {}
         name = fn.get("name", "")
@@ -657,15 +856,20 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
             action = str(args.get("action", ""))
             result = _c2_tool(action, args.get("args") or {}, note=str(args.get("note") or ""))
             if result.get("status") == "approval_required":
-                result = _wait_for_approval(result.get("approval") or {}, run, emit)
-            if result.get("status") == "ok" and action in {"task.create", "script.run"}:
-                data = result.get("data") or {}
-                task_id = data.get("id")
-                if task_id and task_id not in run["task_ids"]:
-                    run["task_ids"].append(task_id)
-                beacon_id = data.get("beacon_id")
-                if beacon_id and beacon_id not in run["beacon_ids"]:
-                    run["beacon_ids"].append(beacon_id)
+                approval = result.get("approval") or {}
+                if run.get("approval_mode") == "ai" and _ai_approval_token():
+                    decided = _c2_tool("approval.approve", {"approval_id": approval.get("id", "")}, use_approval=True, note="AI Approver automatic decision")
+                    if decided.get("status") == "ok":
+                        record = decided.get("data") or {}
+                        result = {"status": "ok", "data": record.get("result"), "approval": record, "auto_approved": True}
+                    else:
+                        result = {"status": "error", "error": decided.get("error") or "AI approval failed", "approval": approval}
+                else:
+                    result = _wait_for_approval(approval, run, emit)
+            if result.get("status") == "ok":
+                _track_agent_refs(run, result.get("data"))
+                if isinstance(args.get("args"), dict) and args["args"].get("beacon_id"):
+                    _track_agent_refs(run, {"beacon_id": args["args"]["beacon_id"]})
         else:
             result = {"status": "error", "error": f"unknown tool: {name}"}
         run["trace"].append({"tool": name, "args": args, "result": result, "approved": approved, "approval_mode": run["approval_mode"]})
@@ -687,7 +891,7 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
         payload.update(extra)
         return payload
 
-    def _run_agent_loop(run: dict, pending_calls=None, approved: bool = True, emit=None) -> dict:
+    def _run_agent_loop_impl(run: dict, pending_calls=None, approved: bool = True, emit=None) -> dict:
         try:
             if pending_calls:
                 for call in pending_calls:
@@ -742,6 +946,15 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
                     _agent_tool_result(run, call, True, emit)
         except Exception as exc:
             return _agent_payload(run, ok=False, error=str(exc))
+
+    def _run_agent_loop(run: dict, pending_calls=None, approved: bool = True, emit=None) -> dict:
+        lock = run.setdefault("loop_lock", threading.Lock())
+        if not lock.acquire(False):
+            return {"ok": False, "error": "agent run is already active", "run_id": run.get("run_id"), "trace": run.get("trace", [])}
+        try:
+            return _run_agent_loop_impl(run, pending_calls, approved, emit)
+        finally:
+            lock.release()
 
     def _sse_agent_response(run: dict, pending_calls=None, approved: bool = True):
         loop = asyncio.get_running_loop()
@@ -811,6 +1024,7 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
             "Ticket max_uses=1 is one-time, max_uses>1 allows that many successful upload/download operations, and max_uses=0 is unlimited uses independently of expiry. ttl_seconds=0 (expires_at=0) means unlimited validity. used_count increments only after a successful transfer; exhausted/expired tickets are invalid. "
             "Upload tickets expose only PUT /u/<ticket>/ with X-File-Name; download tickets expose GET /d/<ticket>/<storage_folder>/<storage_filename> and do not bind an artifact. "
             "Never place file bytes or large Base64 blobs in the model context; use file.collect/file.push and report task/artifact metadata.\n"
+            "For registration payloads, max_instances must be a positive integer from 1 to 4294967295. There is no unlimited registration mode.\n"
             "For Python execution prefer script.run with source.\n\n"
             "Durable memory (separate from chat compression, do not rewrite or summarize it):\n" + memory_text +
             "\n\nRed-team skill notebooks authored by the operator (use as playbooks/skills when relevant):\n" + skill_text
@@ -831,7 +1045,8 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
             "pending_calls": None,
             "abort": False,
             "memory_signature": ai_memory_signature(memory),
-            "approval_mode": str(config.get("approval_mode") or "ai") if str(config.get("approval_mode") or "ai") in {"human", "ai", "none"} else "ai",
+            "approval_timeout": 900,
+            "approval_mode": str(config.get("approval_mode") or "ai") if str(config.get("approval_mode") or "ai") in {"human", "ai"} else "ai",
         }
         with agent_runs_lock:
             agent_runs[run_id] = run
@@ -881,6 +1096,7 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
             "Ticket max_uses=1 is one-time, max_uses>1 allows that many successful upload/download operations, and max_uses=0 is unlimited uses independently of expiry. ttl_seconds=0 (expires_at=0) means unlimited validity. used_count increments only after a successful transfer; exhausted/expired tickets are invalid. "
             "Upload tickets expose only PUT /u/<ticket>/ with X-File-Name; download tickets expose GET /d/<ticket>/<storage_folder>/<storage_filename> and do not bind an artifact. "
             "Never place file bytes or large Base64 blobs in the model context; use file.collect/file.push and report task/artifact metadata.\n"
+            "For registration payloads, max_instances must be a positive integer from 1 to 4294967295. There is no unlimited registration mode.\n"
             "For Python execution prefer script.run with source.\n\n"
             "Durable memory (separate from chat compression, do not rewrite or summarize it):\n" + memory_text +
             "\n\nRed-team skill notebooks authored by the operator (use as playbooks/skills when relevant):\n" + skill_text
@@ -893,8 +1109,8 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
         run = {
             "run_id": run_id, "config": config, "messages": messages,
             "trace": [], "thinking": [], "task_ids": [], "beacon_ids": [],
-            "pending_calls": None, "abort": False,
-            "approval_mode": str(config.get("approval_mode") or "ai") if str(config.get("approval_mode") or "ai") in {"human", "ai", "none"} else "ai",
+            "pending_calls": None, "abort": False, "approval_timeout": 900,
+            "approval_mode": str(config.get("approval_mode") or "ai") if str(config.get("approval_mode") or "ai") in {"human", "ai"} else "ai",
         }
         with agent_runs_lock:
             agent_runs[run_id] = run
@@ -938,6 +1154,10 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
         cleared_beacons = []
         if run:
             run["abort"] = True
+            for task_id in list(run.get("task_ids") or []):
+                result = _c2_tool("task.cancel", {"task_id": task_id}, use_human=True)
+                if result.get("status") == "ok":
+                    cancelled.append(task_id)
             for beacon_id in list(run.get("beacon_ids") or []):
                 result = _c2_tool("beacon.stop_queue", {"beacon_id": beacon_id}, use_human=True)
                 cleared_beacons.append({"beacon_id": beacon_id, "result": result})
@@ -957,6 +1177,10 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
 
     def save_notebooks(items: list[dict]) -> None:
         NOTEBOOKS_PATH.write_text(json.dumps({"items": items}, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            NOTEBOOKS_PATH.chmod(0o600)
+        except OSError:
+            pass
         try:
             NOTEBOOKS_PATH.chmod(0o600)
         except OSError:
@@ -1048,6 +1272,10 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
             DEFAULT_REDTEAM_MARKER.chmod(0o600)
         except OSError:
             pass
+        try:
+            DEFAULT_REDTEAM_MARKER.chmod(0o600)
+        except OSError:
+            pass
 
     @app.get("/api/notebooks")
     def notebook_list(request: Request):
@@ -1105,9 +1333,12 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
 
     @app.get("/api/ai-guide-context")
     def ai_guide_context(request: Request):
-        require_local_auth(request)
+        require_human_auth(request)
         active_server, human_token = active_config()
         parsed = urllib.parse.urlparse(active_server)
+        def token_hint(value: str) -> dict:
+            value = str(value or "")
+            return {"configured": bool(value), "hint": value[-4:] if value else ""}
         worker_token = ""
         approval_token = ""
         try:
@@ -1124,11 +1355,14 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
             "server_host": parsed.hostname or "127.0.0.1",
             "server_port": parsed.port or 61324,
             "local_web_url": "http://127.0.0.1:61323",
-            "human_token": human_token,
-            "ai_worker_token": worker_token,
-            "ai_approval_token": approval_token,
-            "ai_client": str(ROOT / "ai" / "client_ai.py"),
-            "project_dir": str(ROOT.parent),
+            "human_token": "",
+            "ai_worker_token": "",
+            "ai_approval_token": "",
+            "human_token_state": token_hint(human_token),
+            "ai_worker_token_state": token_hint(worker_token),
+            "ai_approval_token_state": token_hint(approval_token),
+            "ai_client": "clients/ai/client_ai.py",
+            "project_dir": ".",
         }
 
     @app.post("/api/config")
@@ -1136,7 +1370,15 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
         body = await request.json()
         supplied = request.headers.get("x-client-key", "")
         candidate = str(body.get("token", ""))
-        if not candidate or not supplied or not hmac.compare_digest(supplied, candidate):
+        active_server, current_token = active_config()
+        client_host = request.client.host if request.client else ""
+        is_local = client_host in {"127.0.0.1", "::1", "localhost", "testclient"}
+        if current_token:
+            if not supplied or not hmac.compare_digest(supplied, current_token):
+                raise HTTPException(status_code=401, detail=None)
+        elif not is_local:
+            raise HTTPException(status_code=401, detail=None)
+        if not candidate:
             raise HTTPException(status_code=401, detail=None)
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         cfg_path.write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1153,6 +1395,8 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
         token = str(body.get("token", ""))
         if not server or not token:
             return JSONResponse({"ok": False, "error": "server and token are required"}, status_code=400)
+        if not safe_server_url(server):
+            return JSONResponse({"ok": False, "error": "不允许连接到非本地/非内网服务端；如确需远程，请设置 PYEXEC2_WEB_ALLOW_REMOTE=1"}, status_code=400)
         req = urllib.request.Request(
             server + "/api/session",
             headers={"Authorization": f"Bearer {token}"},
@@ -1162,6 +1406,8 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
             with urllib.request.urlopen(req, timeout=15) as response:
                 raw = response.read()
             data = json.loads(raw.decode("utf-8"))
+            if data.get("role") != "human":
+                return JSONResponse({"ok": False, "error": "Web 登录只允许 Human Token；AI Token 不能用于 Web 登录"}, status_code=200)
             return {"ok": True, "role": data.get("role"), "approval_mode": data.get("approval_mode"), "server": server}
         except urllib.error.HTTPError as exc:
             if exc.code == 401:
@@ -1200,6 +1446,10 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
         }
         path = HISTORY_DIR / f"{int(time.time() * 1000)}_{entry['id']}.json"
         path.write_text(json.dumps(entry, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
         return {"ok": True, "item": entry, "file": str(path)}
 
     @app.delete("/api/local/history")
@@ -1228,6 +1478,10 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
             return JSONResponse({"ok": False, "error": "source is required"}, status_code=400)
         path = TEMPLATE_DIR / f"{name}.py"
         path.write_text(source, encoding="utf-8")
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
         return {"ok": True, "template": template_record(path), "file": str(path)}
 
     @app.delete("/api/local/templates/{name}")
@@ -1242,23 +1496,20 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
     @app.post("/api/file-manager/upload")
     async def file_manager_upload(request: Request):
         require_local_auth(request)
-        active_server, active_token = active_config()
-        body = await request.body()
-        name = request.headers.get("x-file-name", "browser-upload.bin")
-        req = urllib.request.Request(
-            active_server + "/api/file-manager/upload",
-            data=body,
-            headers={"Content-Type": "application/octet-stream", "Authorization": f"Bearer {active_token}", "X-File-Name": name},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=300) as response:
-                data = response.read()
-                return Response(data, status_code=response.status, media_type=response.headers.get("content-type", "application/json"))
-        except urllib.error.HTTPError as exc:
-            return Response(status_code=exc.code, content=b"")
-        except Exception as exc:
-            return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+        return await _proxy_upload_stream(request, "/api/file-manager/upload", {
+            "X-File-Name": request.headers.get("x-file-name", "browser-upload.bin"),
+        })
+
+    @app.post("/api/file-manager/upload-chunk")
+    async def file_manager_upload_chunk(request: Request):
+        require_local_auth(request)
+        return await _proxy_upload_stream(request, "/api/file-manager/upload-chunk", {
+            "X-Upload-Id": request.headers.get("x-upload-id", ""),
+            "X-Chunk-Index": request.headers.get("x-chunk-index", ""),
+            "X-Chunk-Total": request.headers.get("x-chunk-total", ""),
+            "X-File-Name": request.headers.get("x-file-name", "browser-upload.bin"),
+            "X-File-SHA256": request.headers.get("x-file-sha256", ""),
+        })
 
     @app.get("/api/file-manager/files/{artifact_id}/download")
     def file_manager_download(artifact_id: str, request: Request):
@@ -1301,7 +1552,7 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
         req = urllib.request.Request(
             active_server + "/api/action",
             data=body,
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {active_token}", "X-Client-Origin": "ai-agent"},
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {active_token}", "X-Client-Origin": "human-ui"},
             method="POST",
         )
         try:
@@ -1345,7 +1596,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=61323)
     args = parser.parse_args()
     server, token = load_config(args)
-    web_gate_token = secrets.token_urlsafe(24)
+    web_gate_token = load_web_gate_token()
     display_host = "127.0.0.1" if args.host in {"0.0.0.0", "::"} else args.host
     print(f"Local web client: http://{display_host}:{args.port}/{web_gate_token}/", flush=True)
     print(f"Web path token: {web_gate_token}", flush=True)

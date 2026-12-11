@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "PyExec2 plugin-first C2 rebuild"
 requires-python = ">=3.12"
 dependencies = [
+  "cryptography>=42",
   "fastapi>=0.115",
   "uvicorn[standard]>=0.30",
   "pydantic>=2.7",

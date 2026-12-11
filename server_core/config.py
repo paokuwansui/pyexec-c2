@@ -7,6 +7,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+def format_url_host(host: str) -> str:
+    value = str(host or "")
+    if ":" in value and not value.startswith("["):
+        return f"[{value}]"
+    return value
+
+
 @dataclass(frozen=True)
 class Settings:
     workdir: Path
@@ -35,14 +42,37 @@ class Settings:
         host = self.payload_public_host or self.host
         if host in {"0.0.0.0", "::", ""}:
             host = "127.0.0.1"
-        return f"http://{host}:{self.payload_port}"
+        return f"http://{format_url_host(host)}:{self.payload_port}"
+
+
+def _secure_tree(root: Path) -> None:
+    try:
+        root.chmod(0o700)
+    except OSError:
+        pass
+    try:
+        for path in root.rglob("*"):
+            try:
+                path.chmod(0o700 if path.is_dir() else 0o600)
+            except OSError:
+                continue
+    except OSError:
+        pass
 
 
 def _atomic_json(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(value, indent=2, ensure_ascii=False), encoding="utf-8")
+    try:
+        tmp.chmod(0o600)
+    except OSError:
+        pass
     os.replace(tmp, path)
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
 
 
 def load_settings(workdir: Path | None = None, host: str | None = None, port: int | None = None) -> Settings:
@@ -53,6 +83,12 @@ def load_settings(workdir: Path | None = None, host: str | None = None, port: in
     config_dir = root / "config"
     for path in (data_dir, runtime_dir, logs_dir, config_dir):
         path.mkdir(parents=True, exist_ok=True)
+        try:
+            path.chmod(0o700)
+        except OSError:
+            pass
+    for secure_root in (data_dir, runtime_dir, logs_dir):
+        _secure_tree(secure_root)
     token_file = data_dir / "server_token.txt"
     token = os.environ.get("PYEXEC2_TOKEN", "").strip()
     if not token and token_file.exists():
@@ -86,6 +122,8 @@ def load_settings(workdir: Path | None = None, host: str | None = None, port: in
             ai_approval_token_file.chmod(0o600)
         except OSError:
             pass
+    if len({token, ai_token, ai_approval_token}) != 3:
+        raise RuntimeError("Human/AI Worker/AI Approval tokens must be non-empty and distinct")
     server_config = config_dir / "server.json"
     cfg = {}
     if server_config.exists():

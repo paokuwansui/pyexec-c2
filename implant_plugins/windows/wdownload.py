@@ -26,7 +26,7 @@ def run(runtime, args):
         return {"error": "invalid transfer URL"}
     if parsed.scheme == "https":
         import ssl
-        conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=300, context=ssl._create_unverified_context())
+        conn = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=300, context=ssl.create_default_context())
     else:
         conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=300)
     target = parsed.path + (("?" + parsed.query) if parsed.query else "")

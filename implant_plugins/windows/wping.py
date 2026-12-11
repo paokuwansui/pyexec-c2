@@ -15,7 +15,10 @@ DEFAULT_PORTS = [80, 443, 22, 445, 3389]
 
 def run(runtime, args):
     host = str(args.get("host", ""))
-    ports = args.get("ports") or DEFAULT_PORTS
+    raw_ports = args.get("ports") or DEFAULT_PORTS
+    if isinstance(raw_ports, str):
+        raw_ports = [item for item in raw_ports.replace(" ", ",").split(",") if item]
+    ports = [int(item) for item in raw_ports]
     timeout = float(args.get("timeout", 0.8))
     started = time.time()
     results = []

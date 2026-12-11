@@ -108,13 +108,35 @@ class ProxyManager:
         return False
 
     async def start(self, port: int | None = None, username: str | None = None, password: str | None = None) -> None:
+        requested_port = int(port) if port is not None else self.port
         self.configure(port=port, username=username, password=password)
         if self.server:
-            return
+            try:
+                current_port = int(self.server.sockets[0].getsockname()[1])
+            except Exception:
+                current_port = None
+            if current_port == requested_port:
+                return
+            await self.stop()
         self.server = await asyncio.start_server(self._handle_client, "0.0.0.0", self.port)
         self.store.event("proxy.started", {"port": self.port, "username": self.username})
 
     async def stop(self) -> None:
+        with self._lock:
+            active = list(self._active.items())
+            self._active.clear()
+        for session_id, item in active:
+            try:
+                writer = item.get("writer")
+                if writer is not None:
+                    writer.close()
+                    await writer.wait_closed()
+            except Exception:
+                pass
+            try:
+                await asyncio.to_thread(self._close_session, item.get("beacon_id"), session_id)
+            except Exception:
+                pass
         if self.server:
             self.server.close()
             await self.server.wait_closed()
@@ -176,7 +198,7 @@ class ProxyManager:
                 return
             beacon_id = open_result["beacon_id"]
             with self._lock:
-                self._active[session_id] = {"beacon_id": beacon_id, "target": f"{host}:{port}", "since": now_iso()}
+                self._active[session_id] = {"beacon_id": beacon_id, "target": f"{host}:{port}", "since": now_iso(), "writer": writer}
             self.store.event("proxy.session_opened", {"session_id": session_id, "beacon_id": beacon_id, "target": f"{host}:{port}"})
             writer.write(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
             await writer.drain()
@@ -197,7 +219,7 @@ class ProxyManager:
                 pass
 
     def _pick_beacon(self, hint: str) -> str | None:
-        beacons = [b for b in self.runtime.list_beacons() if b.get("status") == "online"]
+        beacons = [b for b in self.runtime.list_beacons() if b.get("status") == "online" and not b.get("stashed")]
         if hint:
             for beacon in beacons:
                 if beacon.get("id") == hint or beacon.get("hostname") == hint:

@@ -12,7 +12,7 @@ PLUGIN = {
 
 
 async def _read_request(reader):
-    data = await reader.readuntil(b"\r\n\r\n")
+    data = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=10)
     head, body = data.split(b"\r\n\r\n", 1)
     lines = head.decode("latin1").split("\r\n")
     method, path, _ = lines[0].split(" ", 2)
@@ -22,10 +22,10 @@ async def _read_request(reader):
             k, v = line.split(":", 1)
             headers[k.strip().lower()] = v.strip()
     length = int(headers.get("content-length", "0"))
-    if length < 0 or length > 16 * 1024 * 1024:
+    if length < 0 or length > 64 * 1024 * 1024:
         raise ValueError("request body too large")
     while len(body) < length:
-        body += await reader.read(length - len(body))
+        body += await asyncio.wait_for(reader.read(length - len(body)), timeout=30)
     return method, path, headers, body
 
 

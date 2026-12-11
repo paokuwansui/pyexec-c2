@@ -44,7 +44,19 @@ class PluginLoader:
                 if path.name.startswith("_"):
                     continue
                 rel = path.relative_to(self.dirs[current_kind]).as_posix()
-                source = path.read_text(encoding="utf-8")
+                try:
+                    source = path.read_text(encoding="utf-8", errors="replace")
+                except Exception as exc:
+                    result.append({
+                        "kind": current_kind,
+                        "name": rel[:-3],
+                        "file": rel,
+                        "path": str(path),
+                        "hash": "",
+                        "error": str(exc),
+                        "display_name": rel,
+                    })
+                    continue
                 meta = {
                     "kind": current_kind,
                     "name": rel[:-3],
@@ -80,8 +92,8 @@ class PluginLoader:
         path = self._path(kind, safe_name + ".py")
         if not path.exists():
             raise PluginError(f"plugin not found: {kind}/{safe_name}")
+        self._modules.pop(self._module_key(kind, path), None)
         path.unlink()
-        self._modules.pop((kind, safe_name), None)
         return {"kind": kind, "name": safe_name, "deleted": True}
 
     def _extract_manifest(self, source: str) -> dict | None:
@@ -171,20 +183,28 @@ async def stop(handle):
         path = self._path(kind, name if name.endswith(".py") else name + ".py")
         if not path.exists():
             raise PluginError(f"plugin not found: {kind}/{name}")
-        return path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8", errors="replace")
 
     def save_source(self, kind: str, name: str, source: str) -> dict:
         path = self._path(kind, name if name.endswith(".py") else name + ".py")
         path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            import ast
+            ast.parse(source, filename=str(path))
+            manifest = self._extract_manifest(source)
+        except Exception as exc:
+            raise PluginError(f"invalid plugin source: {exc}") from exc
+        if not isinstance(manifest, dict) or not manifest.get("commands"):
+            raise PluginError("plugin source must define a PLUGIN manifest with commands")
         result = strip_comments(source, filename=str(path))
         tmp = path.with_suffix(path.suffix + ".tmp")
         tmp.write_text(source, encoding="utf-8")
         os.replace(tmp, path)
         if kind == "implant":
-            self._modules.pop((kind, path.stem), None)
+            self._modules.pop(self._module_key(kind, path), None)
             return {
                 "kind": kind,
-                "name": path.stem,
+                "name": path.relative_to(self.dirs[kind]).with_suffix("").as_posix(),
                 "file": path.relative_to(self.dirs[kind]).as_posix(),
                 "stripped_hash": result.stripped_hash,
                 "reloaded": True,
@@ -199,11 +219,14 @@ async def stop(handle):
             "reloaded": True,
         }
 
+    def _module_key(self, kind: str, path: Path) -> tuple[str, str]:
+        return kind, path.relative_to(self.dirs[kind]).with_suffix("").as_posix()
+
     def load_module(self, kind: str, name: str):
         path = self._path(kind, name if name.endswith(".py") else name + ".py")
         if not path.exists():
             raise PluginError(f"plugin not found: {kind}/{name}")
-        key = (kind, path.stem)
+        key = self._module_key(kind, path)
         if key in self._modules:
             return self._modules[key]
         module_name = f"pyexec2_{kind}_{path.stem}_{abs(hash(str(path)))}"
@@ -224,7 +247,8 @@ async def stop(handle):
 
     def reload(self, kind: str, name: str):
         stem = name if not name.endswith(".py") else name[:-3]
-        self._modules.pop((kind, stem), None)
+        path = self._path(kind, stem + ".py")
+        self._modules.pop(self._module_key(kind, path), None)
         if kind == "implant":
             # Implant plugins execute on targets, not on the server. Validate
             # syntax and manifest, but never import them here.

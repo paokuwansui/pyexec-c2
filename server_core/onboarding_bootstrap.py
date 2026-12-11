@@ -19,7 +19,7 @@ _private = secrets.randbelow(_prime - 3) + 2
 _client_pub = str(pow(int(CONFIG.get("dh_generator", 2)), _private, _prime))
 _shared = pow(int(CONFIG["dh_server_pub"]), _private, _prime)
 _key = hashlib.sha256(
-    str(_shared).encode("ascii") + b"reg-kx-v1" + str(CONFIG["deployment_id"]).encode("utf-8")
+    str(_shared).encode("ascii") + b"reg-kx-v1" + str(CONFIG.get("key_id") or CONFIG["deployment_id"]).encode("utf-8")
 ).digest()
 
 UDP_MAX_DATAGRAM = 1200
@@ -40,9 +40,10 @@ def _transport_request(outer):
 def _send(kind, payload):
     raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     sealed = seal(_key, raw, b"reg-in")
+    lookup_key = "one_time_id" if CONFIG.get("one_time_id") else "deployment_id"
     outer = {
         "kind": kind,
-        "deployment_id": CONFIG["deployment_id"],
+        lookup_key: CONFIG[lookup_key],
         "client_pub": _client_pub,
         "data": base64.b64encode(sealed).decode("ascii"),
     }
@@ -61,14 +62,17 @@ def main():
     registration = {
         "kind": "register",
         "mode": CONFIG.get("mode", "registration"),
-        "deployment_id": CONFIG["deployment_id"],
-        "deployment_token": CONFIG.get("deployment_token", ""),
         "beacon_id": CONFIG.get("beacon_id", ""),
-        "one_time_token": CONFIG.get("one_time_token", ""),
         "client_pub": _client_pub,
         "sent_at": time.time(),
         "nonce": secrets.token_hex(16),
     }
+    if CONFIG.get("one_time_id"):
+        registration["one_time_id"] = CONFIG["one_time_id"]
+        registration["one_time_token"] = CONFIG.get("one_time_token", "")
+    else:
+        registration["deployment_id"] = CONFIG["deployment_id"]
+        registration["deployment_token"] = CONFIG.get("deployment_token", "")
     response = _send("onboard_register", registration)
     if response.get("phase") != "verify":
         print("registration rejected: " + json.dumps(response, ensure_ascii=False), file=sys.stderr)

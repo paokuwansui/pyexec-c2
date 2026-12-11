@@ -42,7 +42,7 @@ def run(runtime, args):
     host = str(args.get("host", ""))
     ports = parse_ports(args.get("ports", "1-1024"))
     timeout = float(args.get("timeout", 0.5))
-    workers = min(int(args.get("workers", 100)), 500)
+    workers = max(1, min(int(args.get("workers", 100)), 500))
     open_ports = []
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(probe, host, port, timeout) for port in ports]

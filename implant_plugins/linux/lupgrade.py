@@ -10,7 +10,7 @@ PLUGIN = {
 
 def run(runtime, args):
     payload = {}
-    for key in ("protocol", "host", "port", "url", "token", "key"):
+    for key in ("protocol", "host", "port", "url", "token", "key", "transport_code"):
         value = args.get(key)
         if value not in (None, ""):
             payload[key] = value

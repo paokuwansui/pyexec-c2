@@ -7,6 +7,14 @@ from server_core.crypto import derive_key, open_seal, seal
 from server_core.file_store import now_iso
 
 
+
+def enable_test_data_plane(root):
+    from pathlib import Path as _Path
+    import json as _json
+    target = _Path(root) / "data_plane"
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "service.json").write_text(_json.dumps({"enabled": True, "host": "127.0.0.1", "port": 61325, "public_host": "127.0.0.1"}), encoding="utf-8")
+
 def test_sanitizer_removes_comments_but_not_strings():
     source = '''# top
 x = "# not a comment"  # trailing
@@ -44,7 +52,7 @@ def test_api_auth_and_status(client):
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
     data = response.json()["data"]
-    assert data["approval_mode"] == "all_allow"
+    assert data["approval_mode"] == "per_action"
     assert any(p["protocol"] == "udp" for p in data["protocols"])
     assert any(p["protocol"] == "icmp" and p["disabled"] for p in data["protocols"])
 
@@ -114,8 +122,9 @@ def test_payload_generation_strips_comments_and_methods(client):
     assert "'\"'\"'" not in record["methods"]["short_downloader"]
     from fastapi.testclient import TestClient
     from server_core.payload_server import create_payload_app
+    enable_test_data_plane(client.app.state.runtime.settings.runtime_dir)
     payload_app = create_payload_app(client.app.state.runtime.settings.runtime_dir)
-    payload_web = TestClient(payload_app)
+    payload_web = TestClient(payload_app, client=("127.0.0.1", 50000))
     assert client.get(f"/p/{record['token']}").status_code == 404
     assert payload_web.get("/health").status_code == 401
     assert payload_web.get("/health").content == b""
@@ -206,6 +215,7 @@ def test_ai_capabilities_and_approval_flow(client):
     created = client.post("/api/action", headers=ai, json={
         "action": "task.create",
         "args": {"beacon_id": "approvalbeacon", "plugin": "sysinfo", "args": {}},
+        "note": "approval flow test",
     }).json()
     assert created["status"] == "approval_required"
     approval_id = created["approval"]["id"]
@@ -230,6 +240,7 @@ def test_ai_capabilities_and_approval_flow(client):
     second = client.post("/api/action", headers=ai, json={
         "action": "task.create",
         "args": {"beacon_id": "approvalbeacon", "plugin": "lps", "args": {}},
+        "note": "bulk approval test",
     }).json()
     assert second["status"] == "approval_required"
     bulk = client.post("/api/action", headers=human, json={"action": "approval.approve_all", "args": {}}).json()["data"]
@@ -303,7 +314,8 @@ def test_protocol_upgrade_action(client):
     }).json()
     assert response["status"] == "ok"
     task = response["data"]
-    assert task["plugin"] == "control.protocol_switch"
+    assert task["plugin"] == "lupgrade"
+    assert "transport_code" in task["args"]
     assert task["args"]["protocol"] == "tcp"
     assert task["args"]["port"] == 19022
 
@@ -443,7 +455,7 @@ def test_clear_all_beacons(client):
     assert result["status"] == "ok"
     assert result["data"]["removed"] >= 2
     assert not list((runtime.settings.data_dir / "beacons").glob("*/beacon.json"))
-    assert not runtime.active_payloads
+    assert runtime.active_payloads["tok"]["id"] == "p"
 
 
 def test_base_command_resolves_for_beacon_platform(client):
@@ -565,6 +577,7 @@ def test_ai_approval_cannot_approve_its_own_operation(client):
         created = client.post("/api/action", headers=approval, json={
             "action": "task.create",
             "args": {"beacon_id": "selfapprove", "plugin": "pwd", "args": {}},
+            "note": "self approval test",
         }).json()
         assert created["status"] == "approval_required"
         denied = client.post("/api/action", headers=approval, json={
@@ -595,7 +608,8 @@ def test_payload_uses_dh_material_and_launcher(client):
     assert "key_b64" not in record
     from fastapi.testclient import TestClient
     from server_core.payload_server import create_payload_app
-    payload_web = TestClient(create_payload_app(client.app.state.runtime.settings.runtime_dir))
+    enable_test_data_plane(client.app.state.runtime.settings.runtime_dir)
+    payload_web = TestClient(create_payload_app(client.app.state.runtime.settings.runtime_dir), client=("127.0.0.1", 50000))
     assert client.get(f"/p/{record['token']}").status_code == 404
     launcher = payload_web.get(f"/p/{record['token']}").text
     assert launcher.startswith("import base64,zlib;exec(")
@@ -1029,13 +1043,13 @@ def func():
     sanitized = result.source
     assert "module docstring" not in sanitized
     assert "module comment" not in sanitized
-    assert "standalone triple string" not in sanitized
+    assert "standalone triple string" in sanitized
     assert "function docstring" not in sanitized
     assert 'keep # inside' in sanitized
     assert '"""string value"""' in sanitized
     assert 'assigned triple' in sanitized
     assert 'keep # in return' in sanitized
-    assert result.removed_tokens >= 4
+    assert result.removed_tokens >= 3
 
 
 def test_all_delivered_code_is_comment_and_docstring_clean(client):
@@ -1074,6 +1088,7 @@ def test_file_transfer_store_and_61325_routes(tmp_path):
     ticket = store.create_ticket(direction="upload", beacon_id="beacon-test", source_ip="127.0.0.1", allowed_ips=["*"], max_bytes=1024)
     assert len(ticket["token"]) == 10
     assert len(ticket["url_path"].split("/u/")[1].rstrip("/")) == 10
+    enable_test_data_plane(tmp_path)
     app = create_payload_app(tmp_path)
     web = TestClient(app, base_url="http://127.0.0.1")
     uploaded = web.put(ticket["url_path"], headers={"X-File-Name": "collected.bin"}, content=b"file-transfer-test-data")
@@ -1122,3 +1137,433 @@ def test_file_transfer_store_and_61325_routes(tmp_path):
     for index in range(2):
         response = web.put(permanent["url_path"], headers={"X-File-Name": f"permanent-{index}.bin"}, content=b"x")
         assert response.status_code == 200
+
+
+def test_onboarding_dns_source_uses_shared_transport_dispatcher():
+    from server_core.onboarding_transports import get_onboarding_transport_source
+    source = get_onboarding_transport_source("dns")
+    assert "_onboard_dns" in source
+    assert 'def _transport_request' not in source
+    assert "_http_request(outer)" not in source
+    assert "def _encode_dns_name" in source
+
+def test_artifact_ids_cannot_escape_artifact_storage(tmp_path):
+    import pytest
+    from server_core.file_manager import FileTransferStore
+
+    store = FileTransferStore(tmp_path)
+    assert store.valid_artifact_id("file_" + "a" * 32) is True
+    for bad in ("../../data/config", "/tmp/anything", "file_xxx/../x", "file_" + "a" * 31):
+        assert store.valid_artifact_id(bad) is False
+        assert store.artifact_record(bad) is None
+        assert store.delete_artifact(bad) is False
+        with pytest.raises(ValueError):
+            store.artifact_path(bad)
+
+    temp = store.new_temp_path("artifact-test")
+    temp.write_bytes(b"artifact-data")
+    artifact = store.create_artifact_from_temp(
+        temp, name="artifact-test.txt", size=13,
+        sha256="0" * 64, source="test",
+    )
+    assert store.artifact_record(artifact["artifact_id"])["name"] == "artifact-test.txt"
+    resolved = store.artifact_path(artifact["artifact_id"]).resolve()
+    assert resolved.is_relative_to(store.blobs_dir.resolve())
+    assert store.delete_artifact(artifact["artifact_id"]) is True
+
+
+def test_payload_responses_do_not_expose_dh_private(client):
+    headers = {"Authorization": "Bearer test-token"}
+    listener = client.post("/api/action", headers=headers, json={
+        "action": "listener.create",
+        "args": {"protocol": "udp", "host": "127.0.0.1", "port": 19077, "public_host": "127.0.0.1"},
+    }).json()["data"]
+    payload = client.post("/api/action", headers=headers, json={
+        "action": "payload.generate",
+        "args": {"listener_id": listener["id"], "name": "private-field-test"},
+    }).json()["data"]
+    assert "dh_private" not in payload
+    assert "dh_server_pub" in payload
+    updated = client.post("/api/action", headers=headers, json={
+        "action": "payload.obfuscate",
+        "args": {"payload_id": payload["id"], "method": "direct_echo", "enabled": True},
+    })
+    assert updated.status_code == 200
+    assert "dh_private" not in updated.json()["data"]
+
+def test_file_store_permissions_and_event_redaction(tmp_path):
+    import os
+    import time
+    from server_core.file_store import FileStore
+
+    store = FileStore(tmp_path)
+    assert (tmp_path.stat().st_mode & 0o777) == 0o700
+    store.write_json("config.json", {"approval_mode": "per_action"})
+    config_path = tmp_path / "config.json"
+    assert (config_path.stat().st_mode & 0o777) == 0o600
+    secret = "do-not-log-this-source"
+    event = store.event("action.completed", {
+        "action": "script.run",
+        "args": {"source": secret, "content": secret, "nested": {"password": secret}},
+    })
+    data = (tmp_path / "events" / f"{time.strftime('%Y-%m-%d')}.jsonl").read_text(encoding="utf-8")
+    assert secret not in data
+    assert "redacted" in data
+    assert event["payload"]["action"] == "script.run"
+
+def test_payload_upgrade_token_cannot_escape_active_payloads(client):
+    from server_core.runtime import RuntimeErrorBase
+
+    runtime = client.app.state.runtime
+    old_token = "A" * 24
+    payload = {"id": "pl_upgrade_test", "token": old_token, "beacon_id": "beacon_upgrade"}
+    runtime.active_payloads[old_token] = payload
+    runtime._apply_payload_upgrade(payload, {"token": "../../evil"})
+    assert payload["token"] == old_token
+    assert runtime.active_payloads[old_token] is payload
+    assert not (runtime.settings.runtime_dir.parent / "evil.json").exists()
+    try:
+        runtime._persist_active_payload("../../evil", payload, "")
+    except RuntimeErrorBase:
+        pass
+    else:
+        raise AssertionError("invalid payload token must be rejected")
+
+    new_token = "B" * 24
+    runtime._apply_payload_upgrade(payload, {"token": new_token})
+    assert runtime.active_payloads[new_token]["token"] == new_token
+    assert (runtime.settings.runtime_dir / "active_payloads" / f"{new_token}.json").is_file()
+
+def test_task_result_is_bound_to_owning_beacon(client):
+    import pytest
+    from server_core.file_store import now_iso
+    from server_core.task_engine import TaskError
+
+    runtime = client.app.state.runtime
+    for beacon_id in ("owner-beacon", "other-beacon"):
+        runtime.store.write_json(f"beacons/{beacon_id}/beacon.json", {
+            "id": beacon_id, "status": "online", "platform": "linux", "last_seen": now_iso(),
+        })
+    task = runtime.tasks.create_task("owner-beacon", plugin="pwd", args={})
+    claimed = runtime.tasks.claim_tasks("owner-beacon")
+    assert claimed and claimed[0]["task_id"] == task["id"]
+    with pytest.raises(TaskError):
+        runtime.tasks.record_result(task["id"], output="PWNED", beacon_id="other-beacon")
+    result = runtime.tasks.record_result(task["id"], output="owner-result", beacon_id="owner-beacon")
+    assert result["status"] == "succeeded"
+    with pytest.raises(TaskError):
+        runtime.tasks.record_result(task["id"], output="overwrite", beacon_id="owner-beacon")
+
+def test_one_time_upload_ticket_is_atomic_under_concurrency(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from fastapi.testclient import TestClient
+    from server_core.file_manager import FileTransferStore
+    from server_core.payload_server import create_payload_app
+
+    store = FileTransferStore(tmp_path)
+    ticket = store.create_ticket(direction="upload", source_ip="127.0.0.1", allowed_ips=["*"], max_uses=1)
+    enable_test_data_plane(tmp_path)
+    web = TestClient(create_payload_app(tmp_path), base_url="http://127.0.0.1")
+    def upload(index):
+        return web.put(ticket["url_path"], headers={"X-File-Name": f"race-{index}.bin"}, content=b"x").status_code
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        statuses = list(pool.map(upload, (1, 2)))
+    assert sorted(statuses) == [200, 401]
+    assert len(store.list_artifacts()) == 1
+    record = next(item for item in store.list_tickets() if item["id"] == ticket["ticket_id"])
+    assert record["used_count"] == 1
+    assert record["reserved_count"] == 0
+    assert record["invalid"] is True
+
+
+def test_download_ticket_max_bytes_is_enforced_and_not_consumed(tmp_path):
+    from fastapi.testclient import TestClient
+    from server_core.file_manager import FileTransferStore
+    from server_core.payload_server import create_payload_app
+
+    store = FileTransferStore(tmp_path)
+    temp = store.new_temp_path("maxbytes-test")
+    temp.write_bytes(b"x" * 5000)
+    artifact = store.create_artifact_from_temp(temp, name="large.bin", size=5000, sha256="0" * 64, source="test")
+    ticket = store.create_ticket(
+        direction="download", allowed_ips=["*"], max_bytes=1, max_uses=1,
+    )
+    enable_test_data_plane(tmp_path)
+    web = TestClient(create_payload_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
+    response = web.get(f"{ticket['url_path']}{artifact['storage_folder']}/{artifact['storage_filename']}")
+    assert response.status_code == 401
+    assert response.content == b""
+    record = next(item for item in store.list_tickets() if item["id"] == ticket["ticket_id"])
+    assert record["used_count"] == 0
+    assert record["reserved_count"] == 0
+    assert record["invalid"] is False
+
+def test_dispatched_tasks_are_failed_after_server_restart(client):
+    from server_core.file_store import now_iso
+    from server_core.task_engine import TaskEngine
+
+    runtime = client.app.state.runtime
+    runtime.store.write_json("beacons/recover-beacon/beacon.json", {
+        "id": "recover-beacon", "status": "online", "platform": "linux", "last_seen": now_iso(),
+    })
+    task = runtime.tasks.create_task("recover-beacon", plugin="pwd", args={})
+    claimed = runtime.tasks.claim_tasks("recover-beacon")
+    assert claimed and claimed[0]["task_id"] == task["id"]
+    recovered = TaskEngine(runtime.store, runtime.pipeline)
+    record = recovered.get_task(task["id"])
+    assert record["status"] == "failed"
+    assert "restarted" in record["error"]
+    assert record["lease_until"] is None
+
+def test_cancel_queued_is_immediate_and_dispatch_cancel_is_idempotent(client):
+    from server_core.file_store import now_iso
+
+    runtime = client.app.state.runtime
+    runtime.store.write_json("beacons/cancelstate/beacon.json", {
+        "id": "cancelstate", "status": "online", "platform": "linux", "last_seen": now_iso(),
+    })
+    queued = runtime.tasks.create_task("cancelstate", plugin="pwd", args={})
+    cancelled = runtime.tasks.cancel_task(queued["id"])
+    assert cancelled["queued"] is True
+    assert runtime.tasks.get_task(queued["id"])["status"] == "cancelled"
+    all_tasks = runtime.tasks.list_tasks(limit=100)
+    assert not any(task.get("plugin") == "control.cancel_task" for task in all_tasks)
+
+    dispatched = runtime.tasks.create_task("cancelstate", plugin="pwd", args={})
+    claimed = runtime.tasks.claim_tasks("cancelstate")
+    assert claimed and claimed[0]["task_id"] == dispatched["id"]
+    first = runtime.tasks.cancel_task(dispatched["id"])
+    assert first["idempotent"] is False
+    second = runtime.tasks.cancel_task(dispatched["id"])
+    assert second["idempotent"] is True
+    controls = [task for task in runtime.tasks.list_tasks(limit=100) if task.get("plugin") == "control.cancel_task"]
+    assert len(controls) == 1
+
+def test_result_data_error_marks_task_failed(client):
+    from server_core.file_store import now_iso
+
+    runtime = client.app.state.runtime
+    runtime.store.write_json("beacons/errorbeacon/beacon.json", {
+        "id": "errorbeacon", "status": "online", "platform": "linux", "last_seen": now_iso(),
+    })
+    task = runtime.tasks.create_task("errorbeacon", plugin="pwd", args={})
+    result = runtime.tasks.record_result(task["id"], output="", data={"error": "plugin failed"})
+    assert result["status"] == "failed"
+    assert result["error"] == "plugin failed"
+    assert runtime.tasks.get_task(task["id"])["status"] == "failed"
+
+
+def test_approval_terminal_state_and_approver_recorded(client):
+    human = {"Authorization": "Bearer test-token"}
+    ai = {"Authorization": "Bearer test-ai-token"}
+    runtime = client.app.state.runtime
+    runtime.store.write_json("beacons/approvalcas/beacon.json", {
+        "id": "approvalcas", "status": "online", "platform": "linux", "last_seen": now_iso(),
+    })
+    created = client.post("/api/action", headers=ai, json={
+        "action": "task.create",
+        "args": {"beacon_id": "approvalcas", "plugin": "pwd", "args": {}},
+        "note": "approval CAS test",
+    }).json()
+    approval_id = created["approval"]["id"]
+    approved = client.post("/api/action", headers=human, json={"action": "approval.approve", "args": {"approval_id": approval_id}}).json()
+    assert approved["status"] == "ok"
+    record = approved["data"]
+    assert record["approved_by"] == "human"
+    rejected = client.post("/api/action", headers=human, json={"action": "approval.reject", "args": {"approval_id": approval_id}}).json()
+    assert rejected["status"] == "ok"
+    assert rejected["data"]["status"] == "approved"
+
+
+def test_payload_revoke_and_ttl(client):
+    headers = {"Authorization": "Bearer test-token"}
+    listener = client.post("/api/action", headers=headers, json={
+        "action": "listener.create",
+        "args": {"protocol": "udp", "host": "127.0.0.1", "port": 19079, "public_host": "127.0.0.1"},
+    }).json()["data"]
+    payload = client.post("/api/action", headers=headers, json={
+        "action": "payload.generate",
+        "args": {"listener_id": listener["id"], "ttl_seconds": 60},
+    }).json()["data"]
+    assert payload["expires_at"] > 0
+    listed = client.post("/api/action", headers=headers, json={"action": "payload.list", "args": {}}).json()["data"]
+    assert any(item["id"] == payload["id"] for item in listed)
+    revoked = client.post("/api/action", headers=headers, json={"action": "payload.revoke", "args": {"payload_id": payload["id"]}}).json()
+    assert revoked["data"]["revoked"] is True
+    listed = client.post("/api/action", headers=headers, json={"action": "payload.list", "args": {}}).json()["data"]
+    assert not any(item["id"] == payload["id"] for item in listed)
+
+
+def test_chunked_upload_assembles_artifact(client):
+    headers = {"Authorization": "Bearer test-token", "X-File-Name": "chunked.bin", "X-Upload-Id": "uploadtest123", "X-Chunk-Total": "2"}
+    first = client.post("/api/file-manager/upload-chunk", headers={**headers, "X-Chunk-Index": "0"}, content=b"hello ")
+    assert first.status_code == 200
+    assert first.json()["complete"] is False
+    second = client.post("/api/file-manager/upload-chunk", headers={**headers, "X-Chunk-Index": "1"}, content=b"world")
+    assert second.status_code == 200
+    assert second.json()["complete"] is True
+    artifact = second.json()["artifact"]
+    assert artifact["size"] == 11
+    assert artifact["name"] == "chunked.bin"
+
+
+def test_implant_poll_rejects_oversized_body(client):
+    response = client.post("/api/implant/poll", content=b"x", headers={"Content-Type": "application/json", "Content-Length": str(64 * 1024 * 1024 + 1)})
+    assert response.status_code == 413
+
+
+def test_sanitizer_preserves_executable_bare_string_blocks():
+    from server_core.code_sanitizer import strip_comments
+    for source in (
+        'if True:\n    "standalone"\nprint("ok")\n',
+        'try:\n    "standalone"\nexcept Exception:\n    pass\n',
+        'def f():\n    "only docstring"\n',
+    ):
+        result = strip_comments(source)
+        compile(result.source, "<test>", "exec")
+
+def test_small_browser_upload_works(client):
+    response = client.post(
+        "/api/file-manager/upload",
+        headers={"Authorization": "Bearer test-token", "X-File-Name": "small.txt"},
+        content=b"small",
+    )
+    assert response.status_code == 200
+    assert response.json()["size"] == 5
+
+
+def test_file_upload_returns_real_artifact_id(client):
+    import base64
+    from server_core.file_store import now_iso
+    runtime = client.app.state.runtime
+    runtime.store.write_json("beacons/uploadbeacon/beacon.json", {
+        "id": "uploadbeacon", "status": "online", "platform": "linux", "last_seen": now_iso(),
+    })
+    response = client.post("/api/action", headers={"Authorization": "Bearer test-token"}, json={
+        "action": "file.upload",
+        "args": {"beacon_id": "uploadbeacon", "path": "/tmp/upload.bin", "content_b64": base64.b64encode(b"artifact-data").decode(), "name": "upload.bin"},
+    }).json()
+    assert response["status"] == "ok"
+    artifact_id = response["data"]["artifact_id"]
+    assert artifact_id.startswith("file_")
+    shown = client.post("/api/action", headers={"Authorization": "Bearer test-token"}, json={"action": "file.artifact.show", "args": {"artifact_id": artifact_id}}).json()
+    assert shown["status"] == "ok"
+    assert shown["data"]["size"] == 13
+
+
+def test_ai_ticket_list_hides_bearer_url(client):
+    human = {"Authorization": "Bearer test-token"}
+    ai = {"Authorization": "Bearer test-ai-token"}
+    created = client.post("/api/action", headers=human, json={"action": "file.ticket.create", "args": {"direction": "upload", "allowed_ips": ["127.0.0.1/32"]}}).json()["data"]
+    human_rows = client.post("/api/action", headers=human, json={"action": "file.ticket.list", "args": {}}).json()["data"]
+    ai_rows = client.post("/api/action", headers=ai, json={"action": "file.ticket.list", "args": {}}).json()["data"]
+    assert any(row.get("url_path") for row in human_rows if row.get("id") == created["ticket_id"])
+    assert not any(row.get("url_path") or row.get("url") for row in ai_rows if row.get("id") == created["ticket_id"])
+
+
+def test_ai_onboarding_list_hides_registration_tokens(client):
+    human = {"Authorization": "Bearer test-token"}
+    ai = {"Authorization": "Bearer test-ai-token"}
+    runtime = client.app.state.runtime
+    runtime.onboarding.store.update(lambda data: data.setdefault("registrations", {}).__setitem__("reg_redact", {
+        "registration_id": "reg_redact", "deployment_id": "dep_redact", "status": "online",
+        "instance_token": "SECRET_INSTANCE_TOKEN", "client_pub": "123", "probes": {"a": "b"},
+        "beacon_id": "beacon_redact", "client_ip": "127.0.0.1", "created_at": now_iso(),
+    }))
+    human_rows = client.post("/api/action", headers=human, json={"action": "onboard.registrations.list", "args": {}}).json()["data"]
+    ai_rows = client.post("/api/action", headers=ai, json={"action": "onboard.registrations.list", "args": {}}).json()["data"]
+    assert any(row.get("registration_id") == "reg_redact" for row in human_rows)
+    assert not any(row.get("registration_id") == "reg_redact" for row in ai_rows)
+    assert all("instance_token" not in row for row in ai_rows)
+
+
+def test_poll_client_ip_is_taken_from_connection(client, monkeypatch):
+    runtime = client.app.state.runtime
+    captured = {}
+    monkeypatch.setattr(runtime, "transport_poll", lambda body: captured.update(body) or {"ok": True})
+    response = client.post("/api/implant/poll", json={"kind": "x", "_client_ip": "203.0.113.9"})
+    assert response.status_code == 200
+    assert captured["_client_ip"] == "127.0.0.1"
+
+
+def test_payload_rotate_updates_download_url_and_methods(client):
+    headers = {"Authorization": "Bearer test-token"}
+    listener = client.post("/api/action", headers=headers, json={"action": "listener.create", "args": {"protocol": "udp", "host": "127.0.0.1", "port": 19080, "public_host": "127.0.0.1"}}).json()["data"]
+    payload = client.post("/api/action", headers=headers, json={"action": "payload.generate", "args": {"listener_id": listener["id"]}}).json()["data"]
+    old_token = payload["token"]
+    rotated = client.post("/api/action", headers=headers, json={"action": "payload.rotate", "args": {"payload_id": payload["id"]}}).json()["data"]
+    assert rotated["token"] != old_token
+    assert rotated["token"] in rotated["download_url"]
+    assert all(old_token not in command for command in rotated["methods"].values())
+
+def test_oversized_upload_does_not_leave_ticket_reservation(tmp_path):
+    from fastapi.testclient import TestClient
+    from server_core.file_manager import FileTransferStore
+    from server_core.payload_server import create_payload_app
+
+    store = FileTransferStore(tmp_path)
+    ticket = store.create_ticket(direction="upload", allowed_ips=["*"], max_bytes=1, max_uses=1)
+    enable_test_data_plane(tmp_path)
+    web = TestClient(create_payload_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
+    response = web.put(ticket["url_path"], headers={"X-File-Name": "too-big.bin", "Content-Length": "999"}, content=b"x")
+    assert response.status_code == 401
+    record = next(item for item in store.list_tickets() if item["id"] == ticket["ticket_id"])
+    assert record["reserved_count"] == 0
+    assert record["used_count"] == 0
+    assert record["invalid"] is False
+
+def test_ai_approval_list_redacts_source_but_human_sees_it(client):
+    human = {"Authorization": "Bearer test-token"}
+    ai = {"Authorization": "Bearer test-ai-token"}
+    runtime = client.app.state.runtime
+    runtime.store.write_json("beacons/approvalredact/beacon.json", {
+        "id": "approvalredact", "status": "online", "platform": "linux", "last_seen": now_iso(),
+    })
+    client.post("/api/action", headers=human, json={"action": "server.config.set", "args": {"approval_mode": "per_action"}})
+    created = client.post("/api/action", headers=ai, json={
+        "action": "script.run",
+        "args": {"beacon_id": "approvalredact", "source": "SECRET_SCRIPT_PAYLOAD = 1"},
+        "note": "redaction test",
+    }).json()
+    assert created["status"] == "approval_required"
+    ai_rows = client.post("/api/action", headers=ai, json={"action": "approval.list", "args": {}}).json()["data"]
+    human_rows = client.post("/api/action", headers=human, json={"action": "approval.list", "args": {}}).json()["data"]
+    ai_text = __import__("json").dumps(ai_rows)
+    human_text = __import__("json").dumps(human_rows)
+    assert "SECRET_SCRIPT_PAYLOAD" not in ai_text
+    assert "SECRET_SCRIPT_PAYLOAD" in human_text
+
+def test_sensitive_task_fields_are_encrypted_at_rest(tmp_path):
+    from server_core.file_store import FileStore
+
+    store = FileStore(tmp_path)
+    store.write_json("tasks/t1/task.json", {
+        "id": "t1", "source": "SECRET_SOURCE_VALUE", "args": {"content": "SECRET_CONTENT", "path": "/tmp/x"},
+    })
+    raw = (tmp_path / "tasks" / "t1" / "task.json").read_text(encoding="utf-8")
+    assert "SECRET_SOURCE_VALUE" not in raw
+    assert "SECRET_CONTENT" not in raw
+    decoded = store.read_json("tasks/t1/task.json")
+    assert decoded["source"] == "SECRET_SOURCE_VALUE"
+    assert decoded["args"]["content"] == "SECRET_CONTENT"
+    assert decoded["args"]["path"] == "/tmp/x"
+
+def test_onboarding_rule_validation_rejects_duplicate_and_bad_regex(client):
+    import pytest
+    from server_core.onboarding import OnboardingError
+    runtime = client.app.state.runtime
+    rule = {"id": "rule_dup_test", "name": "dup", "plugin": "onboard_cpu", "enabled": True}
+    runtime.onboarding.add_rule(rule)
+    with pytest.raises(OnboardingError):
+        runtime.onboarding.add_rule(rule)
+    with pytest.raises(OnboardingError):
+        runtime.onboarding.add_rule({"name": "bad", "plugin": "onboard_path", "allow_pattern": "("})
+    with pytest.raises(OnboardingError):
+        runtime.onboarding.delete_rule("rule_missing_test")
+
+
+def test_payload_server_fails_closed_without_data_plane_config(tmp_path):
+    from fastapi.testclient import TestClient
+    from server_core.payload_server import create_payload_app
+    web = TestClient(create_payload_app(tmp_path), base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
+    assert web.get("/p/does-not-exist").status_code == 401

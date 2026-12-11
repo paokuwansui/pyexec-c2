@@ -14,5 +14,7 @@ def run(runtime, args):
             shutil.rmtree(path)
     elif os.path.exists(path):
         os.remove(path)
+    if not os.path.exists(path):
+        return {"path": path, "removed": False, "error": "path not found"}
     runtime.emit(f"removed {path}")
     return {"path": path, "removed": True}

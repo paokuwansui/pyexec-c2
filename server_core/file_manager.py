@@ -4,10 +4,18 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import secrets
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None
+    import msvcrt
 from urllib.parse import quote
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -21,6 +29,8 @@ DEFAULT_TTL_SECONDS = 3600
 class FileTransferStore:
     """Shared artifact/ticket store used by the control plane and 61325."""
 
+    ARTIFACT_ID_RE = re.compile(r"^file_[0-9a-f]{32}$")
+
     def __init__(self, runtime_dir: Path | str):
         self.root = Path(runtime_dir) / "file_manager"
         self.blobs_dir = self.root / "blobs"
@@ -32,7 +42,8 @@ class FileTransferStore:
             directory.mkdir(parents=True, exist_ok=True)
         self.settings_path = self.root / "settings.json"
         self.token_key_path = self.root / "token.key"
-        self._ticket_lock = threading.Lock()
+        self._ticket_lock = threading.RLock()
+        self.ticket_lock_file = self.tickets_dir / ".ticket.lock"
         self._migrate_artifacts()
 
     def _write_json(self, path: Path, value: dict) -> None:
@@ -50,6 +61,32 @@ class FileTransferStore:
             return json.loads(path.read_text(encoding="utf-8"))
         except Exception:
             return default
+
+    @contextmanager
+    def _ticket_file_lock(self):
+        with self._ticket_lock:
+            self.ticket_lock_file.parent.mkdir(parents=True, exist_ok=True)
+            handle = self.ticket_lock_file.open("a+b")
+            try:
+                os.chmod(self.ticket_lock_file, 0o600)
+            except OSError:
+                pass
+            try:
+                if fcntl is not None:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                else:  # pragma: no cover - Windows fallback
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                yield
+            finally:
+                try:
+                    if fcntl is not None:
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                    else:  # pragma: no cover
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                finally:
+                    handle.close()
 
     def _fernet(self) -> Fernet:
         if not self.token_key_path.exists():
@@ -89,6 +126,24 @@ class FileTransferStore:
         alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
         return "".join(secrets.choice(alphabet) for _ in range(10))
 
+    @staticmethod
+    def normalize_allowed_ips(values) -> list[str]:
+        if isinstance(values, str):
+            values = [item.strip() for item in re.split(r"[,\n]+", values) if item.strip()]
+        result = []
+        for item in values or []:
+            value = str(item).strip()
+            if not value:
+                continue
+            if value == "*":
+                result.append(value)
+                continue
+            try:
+                result.append(str(ipaddress.ip_network(value, strict=False)))
+            except ValueError as exc:
+                raise ValueError(f"invalid allowed IP/CIDR: {value}") from exc
+        return list(dict.fromkeys(result))
+
     def get_settings(self) -> dict:
         settings = self._read_json(self.settings_path, {}) or {}
         defaults = {
@@ -107,10 +162,7 @@ class FileTransferStore:
         settings = self.get_settings()
         settings["settings_version"] = 2
         if "ip_allowlist" in values:
-            raw = values.get("ip_allowlist") or []
-            if isinstance(raw, str):
-                raw = [item.strip() for item in raw.splitlines() if item.strip()]
-            settings["ip_allowlist"] = [str(item).strip() for item in raw if str(item).strip()]
+            settings["ip_allowlist"] = self.normalize_allowed_ips(values.get("ip_allowlist") or [])
         if "allow_browser_upload" in values:
             settings["allow_browser_upload"] = bool(values["allow_browser_upload"])
         if "payload_download_ip_restricted" in values:
@@ -131,16 +183,15 @@ class FileTransferStore:
         raise ValueError("invalid ticket direction")
 
     def create_ticket(self, *, direction: str, beacon_id: str = "", source_ip: str = "",
-                      folder: str = "", filename: str = "", original_filename: str = "",
                       max_bytes: int | None = None, allowed_ips=None,
                       ttl_seconds: int | None = None, max_uses: int | None = None) -> dict:
         direction = self._normalize_direction(direction)
         settings = self.get_settings()
         token = self.random_token()
         ticket_id = new_id("ft_")
-        allowed = [str(item).strip() for item in (allowed_ips or []) if str(item).strip()]
+        allowed = self.normalize_allowed_ips(allowed_ips or [])
         if not allowed:
-            allowed = list(settings.get("ip_allowlist") or [])
+            allowed = self.normalize_allowed_ips(settings.get("ip_allowlist") or [])
         if not allowed and source_ip:
             allowed = [source_ip]
         try:
@@ -158,9 +209,6 @@ class FileTransferStore:
             "token_hash": hashlib.sha256(token.encode("utf-8")).hexdigest(),
             "token_ciphertext": self._encrypt_token(token),
             "direction": direction,
-            "folder": str(folder or ""),
-            "filename": str(filename or ""),
-            "original_filename": str(original_filename or ""),
             "beacon_id": beacon_id,
             "source_ip": source_ip,
             "allowed_ips": allowed,
@@ -179,10 +227,16 @@ class FileTransferStore:
     def public_ticket(self, record: dict) -> dict:
         row = {key: value for key, value in record.items() if key not in {"token_hash", "token_ciphertext"}}
         used_count = int(record.get("used_count", 1 if record.get("used") else 0) or 0)
+        now_ts = time.time()
+        reserved_count = len([
+            value for value in (record.get("reservations") or {}).values()
+            if isinstance(value, (int, float)) and now_ts - value <= 600
+        ])
         max_uses = int(record.get("max_uses", 1) if record.get("max_uses") is not None else 1)
         row["used_count"] = used_count
+        row["reserved_count"] = reserved_count
         row["max_uses"] = max_uses
-        row["remaining_uses"] = None if max_uses == 0 else max(0, max_uses - used_count)
+        row["remaining_uses"] = None if max_uses == 0 else max(0, max_uses - used_count - reserved_count)
         row["invalid"] = not self.ticket_valid(record)
         return row
 
@@ -204,8 +258,14 @@ class FileTransferStore:
         if direction and ticket.get("direction") != direction:
             return False
         used_count = int(ticket.get("used_count", 1 if ticket.get("used") else 0) or 0)
+        now_ts = time.time()
+        reservations = {
+            key: value for key, value in (ticket.get("reservations") or {}).items()
+            if isinstance(value, (int, float)) and now_ts - value <= 600
+        }
+        reserved_count = len(reservations)
         max_uses = int(ticket.get("max_uses", 1) if ticket.get("max_uses") is not None else 1)
-        if max_uses > 0 and used_count >= max_uses:
+        if max_uses > 0 and used_count + reserved_count >= max_uses:
             return False
         try:
             expires_at = float(ticket.get("expires_at", 0) or 0)
@@ -218,7 +278,7 @@ class FileTransferStore:
     @staticmethod
     def ip_in_list(client_ip: str, values) -> bool:
         values = list(values or [])
-        if "*" in values or "0.0.0.0/0" in values or "::/0" in values:
+        if "*" in values:
             return True
         try:
             address = ipaddress.ip_address(str(client_ip))
@@ -226,7 +286,8 @@ class FileTransferStore:
             return False
         for item in values:
             try:
-                if address in ipaddress.ip_network(str(item), strict=False):
+                network = ipaddress.ip_network(str(item), strict=False)
+                if address.version == network.version and address in network:
                     return True
             except ValueError:
                 continue
@@ -235,12 +296,34 @@ class FileTransferStore:
     def ip_allowed(self, ticket: dict, client_ip: str) -> bool:
         return self.ip_in_list(client_ip, ticket.get("allowed_ips") or [])
 
-    def consume_ticket(self, token: str) -> dict | None:
-        with self._ticket_lock:
+    def reserve_ticket(self, token: str) -> tuple[dict, str] | None:
+        with self._ticket_file_lock():
             path = self._ticket_path(token)
             record = self._read_json(path, None)
             if not record or not self.ticket_valid(record):
                 return None
+            reservation_id = secrets.token_hex(12)
+            now_ts = time.time()
+            reservations = {
+                key: value for key, value in (record.get("reservations") or {}).items()
+                if isinstance(value, (int, float)) and now_ts - value <= 600
+            }
+            reservations[reservation_id] = now_ts
+            record["reservations"] = reservations
+            self._write_json(path, record)
+            return record, reservation_id
+
+    def commit_ticket(self, token: str, reservation_id: str) -> dict | None:
+        with self._ticket_file_lock():
+            path = self._ticket_path(token)
+            record = self._read_json(path, None)
+            if not record:
+                return None
+            reservations = dict(record.get("reservations") or {})
+            if reservation_id not in reservations:
+                return None
+            reservations.pop(reservation_id, None)
+            record["reservations"] = reservations
             used_count = int(record.get("used_count", 1 if record.get("used") else 0) or 0) + 1
             max_uses = int(record.get("max_uses", 1) if record.get("max_uses") is not None else 1)
             record["used_count"] = used_count
@@ -248,6 +331,27 @@ class FileTransferStore:
             record["last_used_at"] = now_iso()
             self._write_json(path, record)
             return record
+
+    def release_ticket(self, token: str, reservation_id: str) -> dict | None:
+        with self._ticket_file_lock():
+            path = self._ticket_path(token)
+            record = self._read_json(path, None)
+            if not record:
+                return None
+            reservations = dict(record.get("reservations") or {})
+            if reservation_id not in reservations:
+                return record
+            reservations.pop(reservation_id, None)
+            record["reservations"] = reservations
+            self._write_json(path, record)
+            return record
+
+    def consume_ticket(self, token: str) -> dict | None:
+        reserved = self.reserve_ticket(token)
+        if not reserved:
+            return None
+        _, reservation_id = reserved
+        return self.commit_ticket(token, reservation_id)
 
     def mark_ticket(self, token: str, **updates) -> dict | None:
         path = self._ticket_path(token)
@@ -259,18 +363,16 @@ class FileTransferStore:
         return record
 
     def update_ticket(self, ticket_id: str, values: dict) -> dict | None:
+        with self._ticket_file_lock():
+            return self._update_ticket_unlocked(ticket_id, values)
+
+    def _update_ticket_unlocked(self, ticket_id: str, values: dict) -> dict | None:
         for path in self.tickets_dir.glob("*.json"):
             record = self._read_json(path, None)
             if not record or record.get("id") != ticket_id:
                 continue
             if "allowed_ips" in values:
-                raw = values.get("allowed_ips") or []
-                if isinstance(raw, str):
-                    raw = [item.strip() for item in raw.splitlines() if item.strip()]
-                record["allowed_ips"] = [str(item).strip() for item in raw if str(item).strip()]
-            for key in ("folder", "filename", "original_filename"):
-                if key in values:
-                    record[key] = str(values.get(key) or "")
+                record["allowed_ips"] = self.normalize_allowed_ips(values.get("allowed_ips") or [])
             if "max_bytes" in values:
                 record["max_bytes"] = max(1, int(values["max_bytes"]))
             if "max_uses" in values:
@@ -285,38 +387,90 @@ class FileTransferStore:
             return self.public_ticket(record)
         return None
 
-    def delete_invalid_tickets(self) -> list[str]:
-        deleted = []
-        with self._ticket_lock:
+    def prune_reservations(self) -> int:
+        removed = 0
+        with self._ticket_file_lock():
+            now_ts = time.time()
             for path in self.tickets_dir.glob("*.json"):
                 record = self._read_json(path, None)
-                if record and not self.ticket_valid(record):
+                if not record:
+                    continue
+                reservations = dict(record.get("reservations") or {})
+                kept = {
+                    key: value for key, value in reservations.items()
+                    if isinstance(value, (int, float)) and now_ts - value <= 600
+                }
+                if len(kept) != len(reservations):
+                    removed += len(reservations) - len(kept)
+                    record["reservations"] = kept
+                    self._write_json(path, record)
+        return removed
+
+    def delete_invalid_tickets(self) -> list[str]:
+        deleted = []
+        with self._ticket_file_lock():
+            now_ts = time.time()
+            for path in self.tickets_dir.glob("*.json"):
+                record = self._read_json(path, None)
+                if not record:
+                    continue
+                active_reservations = [
+                    value for value in (record.get("reservations") or {}).values()
+                    if isinstance(value, (int, float)) and now_ts - value <= 600
+                ]
+                if active_reservations:
+                    continue
+                if not self.ticket_valid(record):
                     deleted.append(str(record.get("id", "")))
                     path.unlink(missing_ok=True)
         return deleted
 
     def delete_ticket(self, ticket_id: str) -> bool:
-        for path in self.tickets_dir.glob("*.json"):
-            record = self._read_json(path, None)
-            if record and record.get("id") == ticket_id:
-                path.unlink(missing_ok=True)
-                return True
+        with self._ticket_file_lock():
+            for path in self.tickets_dir.glob("*.json"):
+                record = self._read_json(path, None)
+                if record and record.get("id") == ticket_id:
+                    path.unlink(missing_ok=True)
+                    return True
         return False
 
-    def list_tickets(self) -> list[dict]:
+    def list_tickets(self, include_url: bool = True) -> list[dict]:
         rows = []
         for path in self.tickets_dir.glob("*.json"):
             record = self._read_json(path, None)
             if not record:
                 continue
             row = self.public_ticket(record)
-            row["url_path"] = self.url_path_for_record(record)
+            if include_url:
+                row["url_path"] = self.url_path_for_record(record)
             rows.append(row)
         rows.sort(key=lambda item: item.get("created_at", ""), reverse=True)
         return rows
 
+    @classmethod
+    def valid_artifact_id(cls, artifact_id: str) -> bool:
+        return bool(cls.ARTIFACT_ID_RE.fullmatch(str(artifact_id or "")))
+
+    @staticmethod
+    def _safe_child(root: Path, *parts: str) -> Path:
+        resolved_root = root.resolve()
+        candidate = root.joinpath(*parts).resolve()
+        if candidate == resolved_root or not candidate.is_relative_to(resolved_root):
+            raise ValueError("path escapes storage root")
+        return candidate
+
+    def artifact_metadata_path(self, artifact_id: str) -> Path:
+        artifact_id = str(artifact_id or "")
+        if not self.valid_artifact_id(artifact_id):
+            raise ValueError("invalid artifact id")
+        return self._safe_child(self.artifacts_dir, f"{artifact_id}.json")
+
     def artifact_record(self, artifact_id: str) -> dict | None:
-        return self._read_json(self.artifacts_dir / f"{artifact_id}.json", None)
+        try:
+            path = self.artifact_metadata_path(artifact_id)
+        except ValueError:
+            return None
+        return self._read_json(path, None)
 
     def artifact_by_location(self, folder: str, filename: str) -> dict | None:
         for path in self.artifacts_dir.glob("*.json"):
@@ -326,13 +480,15 @@ class FileTransferStore:
         return None
 
     def artifact_path(self, artifact_id: str) -> Path:
+        if not self.valid_artifact_id(str(artifact_id or "")):
+            raise ValueError("invalid artifact id")
         record = self.artifact_record(artifact_id) or {}
         folder = str(record.get("storage_folder", ""))
         filename = str(record.get("storage_filename", ""))
         if folder and filename:
-            return self.blobs_dir / folder / filename
+            return self._safe_child(self.blobs_dir, folder, filename)
         # Legacy fallback for records not yet migrated.
-        return self.legacy_files_dir / f"{artifact_id}.bin"
+        return self._safe_child(self.legacy_files_dir, f"{artifact_id}.bin")
 
     def list_artifacts(self) -> list[dict]:
         rows = []
@@ -380,11 +536,16 @@ class FileTransferStore:
         return record
 
     def delete_artifact(self, artifact_id: str) -> bool:
-        record = self.artifact_record(artifact_id)
+        try:
+            metadata_path = self.artifact_metadata_path(artifact_id)
+            blob_path = self.artifact_path(artifact_id)
+        except ValueError:
+            return False
+        record = self._read_json(metadata_path, None)
         if not record:
             return False
-        self.artifact_path(artifact_id).unlink(missing_ok=True)
-        (self.artifacts_dir / f"{artifact_id}.json").unlink(missing_ok=True)
+        blob_path.unlink(missing_ok=True)
+        metadata_path.unlink(missing_ok=True)
         return True
 
     def new_temp_path(self, prefix: str = "upload") -> Path:
@@ -441,8 +602,10 @@ class FileManager:
         ticket["url"] = f"{self.runtime.data_plane.base_url}{path}"
         return ticket
 
-    def list_tickets(self) -> list[dict]:
-        return [self._with_url(item) for item in self.store.list_tickets()]
+    def list_tickets(self, include_url: bool = True) -> list[dict]:
+        if not include_url:
+            return self.store.list_tickets(include_url=False)
+        return [self._with_url(item) for item in self.store.list_tickets(include_url=True)]
 
     def create_ticket(self, args: dict) -> dict:
         direction = self.store._normalize_direction(str(args.get("direction") or "upload"))

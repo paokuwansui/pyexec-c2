@@ -21,8 +21,8 @@ def load_config(path: str) -> dict:
     return {}
 
 
-def request(server: str, token: str, action: str, args: dict, timeout: float) -> dict:
-    payload = json.dumps({"action": action, "args": args}, ensure_ascii=False).encode("utf-8")
+def request(server: str, token: str, action: str, args: dict, timeout: float, note: str = "") -> dict:
+    payload = json.dumps({"action": action, "args": args, "note": note}, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         server.rstrip("/") + "/api/action",
         data=payload,
@@ -48,6 +48,7 @@ def main() -> int:
     parser.add_argument("--args", default="{}", help="JSON object")
     parser.add_argument("--request", default="", help="JSON request file")
     parser.add_argument("--timeout", type=float, default=60.0)
+    parser.add_argument("--note", default="", help="operator-facing note for approval review; never sent to the implant")
     parser.add_argument("--wait", action="store_true", help="wait for task result via polling")
     parser.add_argument("--wait-task", default="", help="wait for an existing task id")
     parser.add_argument("--list-actions", action="store_true", help="show every action available to this token")
@@ -99,7 +100,7 @@ def main() -> int:
         current = None
         while time.time() < deadline:
             time.sleep(0.5)
-            current = request(server, request_token, "task.show", {"task_id": task_id}, ns.timeout)
+            current = request(server, request_token, "task.show", {"task_id": task_id}, ns.timeout, note=ns.note)
             status = ((current.get("data") or {}).get("status") or "")
             if status in {"succeeded", "failed", "cancelled"}:
                 return current
@@ -110,7 +111,7 @@ def main() -> int:
         return 2
     approval_actions = {"approval.approve", "approval.reject", "approval.approve_all", "approval.reject_all"}
     request_token = ns.approval_token if action in approval_actions and ns.approval_token else token
-    result = request(server, request_token, action, args, ns.timeout)
+    result = request(server, request_token, action, args, ns.timeout, note=ns.note)
     if (ns.wait or ns.wait_task) and result.get("status") == "ok":
         data = result.get("data") or {}
         task_id = ns.wait_task or (data.get("id") if isinstance(data, dict) else None)

@@ -17,36 +17,43 @@ class SanitizedCode:
 
 
 def _standalone_string_lines(source: str) -> set[int]:
-    """Return zero-based line indexes occupied by standalone string expressions.
+    """Return line indexes of true module/class/function docstrings only.
 
-    These are module/class/function docstrings and other bare triple-quoted
-    string statements.  A string used as a value, argument, return value or
-    collection element is an AST child of another expression and is preserved.
-    Same-line constructs such as ``def f(): "doc"`` are deliberately left alone
-    because removing them could remove executable syntax.
+    Bare string expressions inside ``if``/``try``/loops are executable
+    statements and must not be removed.  A sole string in a function/class
+    body is kept as well, otherwise removing it would create an empty body.
     """
     try:
         tree = ast.parse(source)
     except SyntaxError:
-        # Tokenization below will report the syntax failure consistently.
         return set()
     lines: set[int] = set()
 
-    def visit(node) -> None:
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
-            start = max(0, int(getattr(node, "lineno", 1)) - 1)
-            end = int(getattr(node, "end_lineno", getattr(node, "lineno", 1))) - 1
-            source_lines = source.splitlines()
-            if start < len(source_lines):
-                before = source_lines[start][: int(getattr(node, "col_offset", 0))].strip()
-                end_col = int(getattr(node, "end_col_offset", len(source_lines[end])))
-                after = source_lines[end][end_col:].strip()
-                if not before and (not after or after.startswith("#")):
-                    lines.update(range(start, end + 1))
-        for child in ast.iter_child_nodes(node):
-            visit(child)
+    def mark_docstring(node) -> None:
+        body = getattr(node, "body", None) or []
+        if not body:
+            return
+        first = body[0]
+        if not isinstance(first, ast.Expr) or not isinstance(first.value, ast.Constant) or not isinstance(first.value.value, str):
+            return
+        # A function/class whose only statement is its docstring remains valid
+        # only if the string is retained.
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and len(body) == 1:
+            return
+        start_line = max(0, int(getattr(first, "lineno", 1)) - 1)
+        end_line = int(getattr(first, "end_lineno", getattr(first, "lineno", 1))) - 1
+        source_lines = source.splitlines()
+        if start_line < len(source_lines):
+            before = source_lines[start_line][: int(getattr(first, "col_offset", 0))].strip()
+            end_col = int(getattr(first, "end_col_offset", len(source_lines[end_line])))
+            after = source_lines[end_line][end_col:].strip()
+            if not before and (not after or after.startswith("#")):
+                lines.update(range(start_line, end_line + 1))
 
-    visit(tree)
+    mark_docstring(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            mark_docstring(node)
     return lines
 
 

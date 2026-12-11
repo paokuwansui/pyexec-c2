@@ -56,6 +56,12 @@ class ListenerManager:
         return result
 
     async def create(self, protocol: str, host: str, port: int, public_host: str = "", options: dict | None = None) -> dict:
+        try:
+            port = int(port)
+        except (TypeError, ValueError) as exc:
+            raise ListenerError("listener port must be between 1 and 65535") from exc
+        if port < 1 or port > 65535:
+            raise ListenerError("listener port must be between 1 and 65535")
         protocol = protocol.lower().strip()
         plugin = self.loader.load_module("transport", protocol)
         manifest = getattr(plugin, "PLUGIN", {})

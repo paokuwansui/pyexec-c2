@@ -12,17 +12,17 @@ PLUGIN = {
 
 
 async def _read_exact(reader, n):
-    return await reader.readexactly(n)
+    return await asyncio.wait_for(reader.readexactly(n), timeout=10)
 
 
 async def handle_client(runtime, listener, reader, writer):
     try:
         while True:
-            header = await reader.readexactly(4)
+            header = await _read_exact(reader, 4)
             length = struct.unpack(">I", header)[0]
-            if length <= 0 or length > 16 * 1024 * 1024:
+            if length <= 0 or length > 64 * 1024 * 1024:
                 return
-            body = await reader.readexactly(length)
+            body = await asyncio.wait_for(reader.readexactly(length), timeout=30)
             request = json.loads(body.decode("utf-8"))
             peer = writer.get_extra_info("peername")
             if isinstance(peer, (tuple, list)) and peer:

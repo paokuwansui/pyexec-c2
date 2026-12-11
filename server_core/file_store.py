@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import threading
@@ -7,6 +8,8 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Iterable
+
+from cryptography.fernet import Fernet
 
 try:
     import fcntl
@@ -35,7 +38,19 @@ class FileStore:
         self.root = Path(data_dir)
         self.root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._at_rest_key_path = self.root / ".at_rest.key"
+        if not self._at_rest_key_path.exists():
+            self._at_rest_key_path.write_bytes(Fernet.generate_key())
+            try:
+                self._at_rest_key_path.chmod(0o600)
+            except OSError:
+                pass
+        self._at_rest_fernet = Fernet(self._at_rest_key_path.read_bytes().strip())
         self._ensure_tree()
+        try:
+            self.root.chmod(0o700)
+        except OSError:
+            pass
 
     def _ensure_tree(self) -> None:
         for name in (
@@ -51,7 +66,12 @@ class FileStore:
             "scripts",
             "proxy",
         ):
-            (self.root / name).mkdir(parents=True, exist_ok=True)
+            path = self.root / name
+            path.mkdir(parents=True, exist_ok=True)
+            try:
+                path.chmod(0o700)
+            except OSError:
+                pass
 
     def _safe(self, rel: str | Path) -> Path:
         path = (self.root / rel).resolve()
@@ -71,6 +91,10 @@ class FileStore:
         class _Ctx:
             def __enter__(self_inner):
                 self_inner.handle = open(store._lock_path(target), "a+b")
+                try:
+                    store._lock_path(target).chmod(0o600)
+                except OSError:
+                    pass
                 if fcntl is not None:
                     fcntl.flock(self_inner.handle.fileno(), fcntl.LOCK_EX)
                 else:  # pragma: no cover
@@ -88,6 +112,31 @@ class FileStore:
 
         return _Ctx()
 
+    _SENSITIVE_KEYS = {"source", "content", "content_b64", "code", "token", "key", "key_b64", "password", "dh_private", "instance_token", "deployment_token"}
+
+    def _protect_value(self, value, key: str = ""):
+        if isinstance(value, dict):
+            if set(value.keys()) == {"__encrypted__"}:
+                return value
+            return {str(k): self._protect_value(v, str(k)) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._protect_value(item, "") for item in value]
+        if key.lower() in self._SENSITIVE_KEYS and value is not None:
+            return {"__encrypted__": self._at_rest_fernet.encrypt(json.dumps(value, ensure_ascii=False).encode("utf-8")).decode("ascii")}
+        return value
+
+    def _unprotect_value(self, value):
+        if isinstance(value, dict):
+            if set(value.keys()) == {"__encrypted__"}:
+                try:
+                    return json.loads(self._at_rest_fernet.decrypt(str(value["__encrypted__"]).encode("ascii")).decode("utf-8"))
+                except Exception:
+                    return None
+            return {str(k): self._unprotect_value(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._unprotect_value(item) for item in value]
+        return value
+
     def write_json(self, rel: str | Path, value: dict, *, lock: bool = True) -> Path:
         target = self.path(rel)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -95,7 +144,11 @@ class FileStore:
             context = self.locked(target) if lock else _null_context()
             with context:
                 tmp = target.with_name(target.name + f".tmp-{os.getpid()}-{threading.get_ident()}")
-                tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+                tmp.write_text(json.dumps(self._protect_value(value), ensure_ascii=False, indent=2), encoding="utf-8")
+                try:
+                    tmp.chmod(0o600)
+                except OSError:
+                    pass
                 with open(tmp, "rb") as fh:
                     os.fsync(fh.fileno())
                 os.replace(tmp, target)
@@ -108,7 +161,7 @@ class FileStore:
             return default
         with self._lock:
             try:
-                return json.loads(target.read_text(encoding="utf-8"))
+                return self._unprotect_value(json.loads(target.read_text(encoding="utf-8")))
             except Exception:
                 return default
 
@@ -120,7 +173,11 @@ class FileStore:
                 value = self.read_json(rel, default or {})
                 value = mutator(value)
                 tmp = target.with_name(target.name + f".tmp-{os.getpid()}-{threading.get_ident()}")
-                tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+                tmp.write_text(json.dumps(self._protect_value(value), ensure_ascii=False, indent=2), encoding="utf-8")
+                try:
+                    tmp.chmod(0o600)
+                except OSError:
+                    pass
                 os.replace(tmp, target)
                 self._fsync_dir(target.parent)
                 return value
@@ -132,6 +189,10 @@ class FileStore:
             with self.locked(target):
                 tmp = target.with_name(target.name + f".tmp-{os.getpid()}-{threading.get_ident()}")
                 tmp.write_bytes(data)
+                try:
+                    tmp.chmod(0o600)
+                except OSError:
+                    pass
                 with open(tmp, "rb") as fh:
                     os.fsync(fh.fileno())
                 os.replace(tmp, target)
@@ -151,6 +212,10 @@ class FileStore:
                     fh.write(line)
                     fh.flush()
                     os.fsync(fh.fileno())
+                try:
+                    target.chmod(0o600)
+                except OSError:
+                    pass
         return target
 
     def iter_jsonl(self, rel: str | Path) -> Iterable[dict]:
@@ -200,13 +265,28 @@ class FileStore:
         except OSError:
             pass
 
+    @classmethod
+    def _redact_event_value(cls, key: str, value):
+        sensitive = {"source", "content", "content_b64", "data", "password", "token", "key", "key_b64", "text", "code", "url", "download_url", "note"}
+        if key.lower() in sensitive:
+            raw = value if isinstance(value, (bytes, str)) else json.dumps(value, ensure_ascii=False, default=str)
+            if isinstance(raw, str):
+                raw = raw.encode("utf-8", "replace")
+            return {"redacted": True, "sha256": hashlib.sha256(raw).hexdigest()}
+        if isinstance(value, dict):
+            return {str(k): cls._redact_event_value(str(k), v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [cls._redact_event_value("", item) for item in value]
+        return value
+
     def event(self, kind: str, payload: dict, actor: str = "system") -> dict:
+        safe_payload = self._redact_event_value("", payload)
         event = {
             "id": new_id("evt_"),
             "kind": kind,
             "actor": actor,
             "ts": now_iso(),
-            "payload": payload,
+            "payload": safe_payload,
         }
         day = time.strftime("%Y-%m-%d")
         self.append_jsonl(f"events/{day}.jsonl", event)

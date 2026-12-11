@@ -8,6 +8,8 @@ from pathlib import Path
 
 import uvicorn
 
+from .config import format_url_host
+
 
 class DataPlaneError(RuntimeError):
     pass
@@ -44,6 +46,10 @@ class DataPlaneManager:
 
     def _write_config(self, config: dict) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
+        try:
+            self.root.chmod(0o700)
+        except OSError:
+            pass
         tmp = self.config_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
         try:
@@ -60,7 +66,7 @@ class DataPlaneManager:
 
     @property
     def base_url(self) -> str:
-        return f"http://{self._public_host()}:{int(self._config.get('port') or 61325)}"
+        return f"http://{format_url_host(self._public_host())}:{int(self._config.get('port') or 61325)}"
 
     def _state(self) -> dict:
         host = str(self._config.get("host") or "0.0.0.0")
@@ -73,7 +79,7 @@ class DataPlaneManager:
             "host": host,
             "port": port,
             "public_host": self._config.get("public_host") or "",
-            "public_url": f"http://{public_host}:{port}",
+            "public_url": f"http://{format_url_host(public_host)}:{port}",
             "error": self._error,
             "routes": ["/p/<payload-token>", "/u/<upload-ticket>/", "/d/<download-ticket>/<folder>/<filename>.file"],
         }
@@ -82,9 +88,20 @@ class DataPlaneManager:
         with self._lock:
             return self._state()
 
+    def _is_alive(self) -> bool:
+        return bool(
+            self._server is not None
+            and getattr(self._server, "started", False)
+            and self._thread is not None
+            and self._thread.is_alive()
+        )
+
     def ensure_ready(self) -> str:
         with self._lock:
-            if self._status != "listening" and not (self._server is not None and getattr(self._server, "started", False)):
+            if self._status != "listening" or not self._is_alive():
+                self._status = "error" if self._server is not None else "stopped"
+                if self._status == "error":
+                    self._error = "数据面监听线程已停止"
                 raise DataPlaneError("数据面监听服务未开启，请先在文件管理页面开启监听")
             return self.base_url
 
@@ -102,14 +119,77 @@ class DataPlaneManager:
             raise DataPlaneError("数据面端口不能与控制面端口相同")
         return host, port
 
-    def _start_sync(self, host: str, port: int, public_host: str) -> dict:
+    def _spawn_server(self, host: str, port: int):
         from .payload_server import create_payload_app
 
+        app = create_payload_app(self.runtime.settings.runtime_dir)
+        config = uvicorn.Config(
+            app,
+            host=host,
+            port=port,
+            log_level="warning",
+            access_log=False,
+            server_header=False,
+            date_header=False,
+        )
+        server = uvicorn.Server(config)
+        server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+        thread = threading.Thread(target=server.run, name="data-plane", daemon=True)
+        thread.start()
+        deadline = time.time() + 8.0
+        while time.time() < deadline:
+            if getattr(server, "started", False):
+                return server, thread
+            if not thread.is_alive():
+                break
+            time.sleep(0.05)
+        try:
+            server.should_exit = True
+        except Exception:
+            pass
+        raise DataPlaneError("数据面启动失败：端口无法绑定或服务启动超时")
+
+    @staticmethod
+    def _stop_server(server, thread) -> None:
+        if server is not None:
+            server.should_exit = True
+        if thread is not None:
+            thread.join(timeout=8.0)
+
+    def _start_sync(self, host: str, port: int, public_host: str) -> dict:
+        host, port = self._validate(host, port)
         with self._lock:
-            if self._server is not None and getattr(self._server, "started", False):
-                # Changing the endpoint requires a clean restart.
-                self._stop_sync()
-            host, port = self._validate(host, port)
+            old_server = self._server
+            old_thread = self._thread
+            old_running = old_server is not None and bool(getattr(old_server, "started", False))
+            old_host = str(self._config.get("host") or "")
+            old_port = int(self._config.get("port") or 0)
+            same_endpoint = old_running and self._is_alive() and old_host == host and old_port == port
+            if same_endpoint:
+                self._config = {
+                    "enabled": True,
+                    "host": host,
+                    "port": port,
+                    "public_host": str(public_host or ""),
+                }
+                self._write_config(self._config)
+                self._status = "listening"
+                self._error = ""
+                return self._state()
+            try:
+                new_server, new_thread = self._spawn_server(host, port)
+            except Exception as exc:
+                self._error = str(exc)
+                if old_running:
+                    # Keep the existing listener and its configuration alive.
+                    self._status = "listening"
+                else:
+                    self._status = "error"
+                raise DataPlaneError(str(exc)) from exc
+            if old_running or old_server is not None:
+                self._stop_server(old_server, old_thread)
+            self._server = new_server
+            self._thread = new_thread
             self._config = {
                 "enabled": True,
                 "host": host,
@@ -117,42 +197,9 @@ class DataPlaneManager:
                 "public_host": str(public_host or ""),
             }
             self._write_config(self._config)
-            self._status = "starting"
+            self._status = "listening"
             self._error = ""
-            app = create_payload_app(self.runtime.settings.runtime_dir)
-            config = uvicorn.Config(
-                app,
-                host=host,
-                port=port,
-                log_level="warning",
-                access_log=False,
-                server_header=False,
-                date_header=False,
-            )
-            server = uvicorn.Server(config)
-            # The server runs in a worker thread; signal handlers belong to the main process.
-            server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
-            self._server = server
-            self._thread = threading.Thread(target=server.run, name="data-plane", daemon=True)
-            self._thread.start()
-            deadline = time.time() + 8.0
-            while time.time() < deadline:
-                if getattr(server, "started", False):
-                    self._status = "listening"
-                    self._error = ""
-                    return self._state()
-                if not self._thread.is_alive():
-                    break
-                time.sleep(0.05)
-            self._error = "数据面启动失败：端口无法绑定或服务启动超时"
-            self._status = "error"
-            try:
-                server.should_exit = True
-            except Exception:
-                pass
-            self._server = None
-            self._thread = None
-            raise DataPlaneError(self._error)
+            return self._state()
 
     def _stop_sync(self, persist_disabled: bool = True) -> dict:
         with self._lock:

@@ -67,7 +67,19 @@ def temp_runtime(tmp_path: Path):
     runtime = ServerRuntime(settings)
     # Tests exercise payload/file URL generation without binding a real
     # background listener. Production uses DataPlaneManager.start().
+    class _ReadyServer:
+        started = True
+        should_exit = False
+    class _ReadyThread:
+        @staticmethod
+        def is_alive():
+            return True
+        @staticmethod
+        def join(timeout=None):
+            return None
     runtime.data_plane._status = "listening"
+    runtime.data_plane._server = _ReadyServer()
+    runtime.data_plane._thread = _ReadyThread()
     runtime.data_plane._config["enabled"] = True
     return runtime
 
@@ -75,5 +87,5 @@ def temp_runtime(tmp_path: Path):
 @pytest.fixture()
 def client(temp_runtime):
     app = create_app(temp_runtime)
-    with TestClient(app) as test_client:
+    with TestClient(app, client=("127.0.0.1", 50000)) as test_client:
         yield test_client
