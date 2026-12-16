@@ -30,6 +30,7 @@ class TaskEngine:
         self.pipeline = pipeline
         self._lock = threading.RLock()
         self._leases: dict[str, dict] = {}
+        self._last_cancel_scan = 0.0
         self._recover_interrupted_tasks()
 
     def _recover_interrupted_tasks(self) -> None:
@@ -545,6 +546,9 @@ class TaskEngine:
 
     def _expire_cancel_requests(self) -> None:
         now = time.time()
+        if now - self._last_cancel_scan < 30.0:
+            return
+        self._last_cancel_scan = now
         for directory in self.store.list_dirs("tasks"):
             record = self.store.read_json(f"tasks/{directory.name}/task.json", default={})
             if record.get("status") != "cancel_requested":

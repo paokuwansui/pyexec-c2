@@ -1,7 +1,7 @@
 import os
 import re
 
-PLUGIN = {"name": "Windows 文本搜索", "commands": ["wgrep"], "platform": "windows", "risk": "R1", "description": "Python 实现的 Windows 递归文本搜索", "write_disk": False}
+PLUGIN = {"name": "Windows Text Search", "commands": ["wgrep"], "platform": "windows", "risk": "R1", "description": "Python implementation of Windows recursive text search", "write_disk": False}
 
 
 def run(runtime, args):

@@ -1,10 +1,10 @@
 from server_core.onboard_rules import evaluate_targets
 
 PLUGIN = {
-    "name": "上线校验-环境变量",
+    "name": "Onboarding Check - Environment Variables",
     "kind": "server",
     "onboarding": True,
-    "description": "载荷端返回环境变量名称，服务端执行允许/拒绝正则",
+    "description": "Payload returns environment variable names; server applies allow/deny regex",
 }
 
 PROBE_FUNCTION = "probe_onboard_env"

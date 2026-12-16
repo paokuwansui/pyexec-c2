@@ -1,7 +1,7 @@
 import os
 import re
 
-PLUGIN = {"name": "Linux 文本搜索", "commands": ["lgrep"], "platform": "linux", "risk": "R1", "description": "Python 实现的 grep（递归）", "write_disk": False}
+PLUGIN = {"name": "Linux Text Search", "commands": ["lgrep"], "platform": "linux", "risk": "R1", "description": "Python implementation of recursive grep", "write_disk": False}
 
 
 def run(runtime, args):

@@ -2,11 +2,11 @@ import socket
 import time
 
 PLUGIN = {
-    "name": "Windows 主机存活探测",
+    "name": "Windows Host Probe",
     "commands": ["wping"],
     "platform": "windows",
     "risk": "R1",
-    "description": "Python TCP 多端口探测主机存活（无需 shell ping）",
+    "description": "Python multi-port TCP host probe (no shell ping)",
     "write_disk": False,
 }
 

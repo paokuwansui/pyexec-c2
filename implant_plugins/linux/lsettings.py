@@ -1,9 +1,9 @@
 PLUGIN = {
-    "name": "Linux 回连参数设置",
+    "name": "Linux Reconnect Settings",
     "commands": ["lsettings"],
     "platform": "linux",
     "risk": "R1",
-    "description": "按需修改快端、慢端、当前间隔、抖动、聚合和并发；未指定的参数保持不变",
+    "description": "Modify fast interval, slow interval, current interval, jitter, aggregation, and concurrency; unspecified values stay unchanged",
     "write_disk": False,
 }
 

@@ -1,6 +1,6 @@
 import subprocess
 
-PLUGIN = {"name": "Windows PowerShell 执行", "commands": ["wexec"], "platform": "windows", "risk": "R3", "description": "显式通过 PowerShell 执行命令（危险能力）", "write_disk": False}
+PLUGIN = {"name": "Windows PowerShell Execution", "commands": ["wexec"], "platform": "windows", "risk": "R3", "description": "Explicitly execute commands via PowerShell (high-risk capability)", "write_disk": False}
 
 
 def run(runtime, args):

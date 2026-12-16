@@ -1,7 +1,7 @@
 import ctypes
 from ctypes import wintypes
 
-PLUGIN = {"name": "Windows 终止进程", "commands": ["wkill"], "platform": "windows", "risk": "R3", "description": "Python WinAPI TerminateProcess", "write_disk": False}
+PLUGIN = {"name": "Windows Terminate Process", "commands": ["wkill"], "platform": "windows", "risk": "R3", "description": "Python WinAPI TerminateProcess", "write_disk": False}
 
 PROCESS_TERMINATE = 0x0001
 

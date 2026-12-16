@@ -5,6 +5,7 @@ import { oneDark } from '@codemirror/theme-one-dark'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
+import { sha256FileInWorker } from './sha256'
 
 const NAV = [
   ['overview', 'Beacon', '◈'],
@@ -758,10 +759,10 @@ function Overview({ status, beacons, groups, globalAuto, tasks, listeners, appro
       {showStashed ? <div className="stashed-roster">
         <div className="stashed-head"><span>收纳区</span><small>{stashedBeacons.length} BEACONS</small></div>
         <div className="table">
-          <div className="tr th"><span>主机</span><span>用户名</span><span>回连IP</span><span>平台</span><span>协议</span><span>心跳间隔</span><span>状态</span><span>首次上线</span><span>最后心跳</span><span>操作</span></div>
+          <div className="tr th"><span>主机</span><span>Beacon ID</span><span>用户名</span><span>回连IP</span><span>平台</span><span>协议</span><span>心跳间隔</span><span>状态</span><span>首次上线</span><span>最后心跳</span><span>操作</span></div>
           {stashedBeacons.map(b => <div className="tr beac-row" key={b.id} role="button" tabIndex={0} onClick={() => openBeacon(b.id)} onKeyDown={e => e.key === 'Enter' && openBeacon(b.id)}>
             <span className="host-cell"><span className="host-line"><span>{b.hostname}</span></span>{b.note && <small>{b.note}</small>}</span>
-            <span>{b.username || '—'}</span><span className="mono">{b.remote_ip || b.client_ip || '—'}</span><span>{b.platform}</span><span>{b.protocol}</span>
+            <span className="mono beacon-id" title={b.id}>{b.id}</span><span>{b.username || '—'}</span><span className="mono">{b.remote_ip || b.client_ip || '—'}</span><span>{b.platform}</span><span>{b.protocol}</span>
             <span className="mono">{b.heartbeat_interval != null ? `${Math.round(b.heartbeat_interval)}s` : '—'}</span>
             <span><Status status={b.status} /></span><span className="mono" title={b.first_seen || ''}>{b.first_seen?.slice(0,16) || '—'}</span><span className="mono" title={b.last_seen || ''}>{heartbeatAgo(b.last_seen)}</span>
             <span className="row-actions"><button className="link" onClick={e => { e.stopPropagation(); openNote(b) }}>备注</button><button className="link" onClick={e => { e.stopPropagation(); setStash(b, false) }}>恢复</button></span>
@@ -769,10 +770,10 @@ function Overview({ status, beacons, groups, globalAuto, tasks, listeners, appro
           {!stashedBeacons.length && <div className="empty">收纳区为空</div>}
         </div>
       </div> : <div className="table">
-        <div className="tr th"><span>主机</span><span>用户名</span><span>回连IP</span><span>平台</span><span>协议</span><span>心跳间隔</span><span>状态</span><span>首次上线</span><span>最后心跳</span><span>操作</span></div>
+        <div className="tr th"><span>主机</span><span>Beacon ID</span><span>用户名</span><span>回连IP</span><span>平台</span><span>协议</span><span>心跳间隔</span><span>状态</span><span>首次上线</span><span>最后心跳</span><span>操作</span></div>
         {visibleBeacons.map(b => <div className={`tr beac-row ${dragOverBeaconId === b.id ? 'drag-over' : ''}`} key={b.id} role="button" tabIndex={0} draggable onClick={() => openBeacon(b.id)} onKeyDown={e => e.key === 'Enter' && openBeacon(b.id)} onDragStart={e => { setDragBeaconId(b.id); e.dataTransfer.effectAllowed = 'move' }} onDragOver={e => { if (dragBeaconId) { e.preventDefault(); setDragOverBeaconId(b.id) } }} onDragLeave={() => setDragOverBeaconId('')} onDrop={e => { e.preventDefault(); if (dragBeaconId) reorderBeacon(dragBeaconId, b.id) }} onDragEnd={() => { setDragBeaconId(''); setDragOverBeaconId('') }}>
           <span className="host-cell"><span className="host-line"><span className="beacon-drag-handle" title="拖动调整显示顺序">⋮⋮</span><span>{b.hostname}</span></span>{b.note && <small>{b.note}</small>}</span>
-          <span>{b.username || '—'}</span><span className="mono">{b.remote_ip || b.client_ip || '—'}</span><span>{b.platform}</span><span>{b.protocol}</span>
+          <span className="mono beacon-id" title={b.id}>{b.id}</span><span>{b.username || '—'}</span><span className="mono">{b.remote_ip || b.client_ip || '—'}</span><span>{b.platform}</span><span>{b.protocol}</span>
           <span className="mono">{b.heartbeat_interval != null ? `${Math.round(b.heartbeat_interval)}s` : '—'}</span>
           <span><Status status={b.status} /></span><span className="mono" title={b.first_seen || ''}>{b.first_seen?.slice(0,16) || '—'}</span><span className="mono" title={b.last_seen || ''}>{heartbeatAgo(b.last_seen)}</span>
           <span className="row-actions"><button className="link" onClick={e => { e.stopPropagation(); openNote(b) }}>备注</button><button className="link" onClick={e => { e.stopPropagation(); setStash(b, true) }}>收纳</button></span>
@@ -790,7 +791,7 @@ function Overview({ status, beacons, groups, globalAuto, tasks, listeners, appro
           </div>
           <div className="group-editor">
             <label className="group-field">分组名称<input value={groupName} onChange={e => setGroupName(e.target.value)} placeholder="例如：生产区 / DMZ / 财务终端" /></label>
-            <div className="group-field"><span>加入分组的 Beacon</span><div className="group-beacon-picker">{beacons.filter(beacon => !beacon.stashed).map(beacon => <label key={beacon.id}><input type="checkbox" checked={groupBeaconIds.includes(beacon.id)} onChange={() => toggleGroupBeacon(beacon.id)} /><span className="group-beacon-label"><strong>{beacon.hostname}</strong><em>{beacon.note || '无备注'}</em></span><small>用户名：{beacon.username || '—'} · {beacon.platform} · {beacon.status}</small></label>)}</div>{groupBeaconIds.length > 0 && <div className="group-selected-beacons"><div className="eyebrow">CURRENT MEMBERS / 当前成员</div><div className="table group-member-table"><div className="tr th"><span>主机</span><span>用户名</span><span>回连 IP</span><span>平台</span><span>状态</span></div>{groupBeaconIds.map(id => { const item = beacons.find(beacon => beacon.id === id); return item ? <div className="tr" key={id}><span>{item.hostname}</span><span><strong>{item.username || '—'}</strong></span><span className="mono">{item.remote_ip || item.client_ip || '—'}</span><span>{item.platform}</span><span><Status status={item.status} /></span></div> : null })}</div></div>}</div>
+            <div className="group-field"><span>加入分组的 Beacon</span><div className="group-beacon-picker">{beacons.filter(beacon => !beacon.stashed).map(beacon => <label key={beacon.id}><input type="checkbox" checked={groupBeaconIds.includes(beacon.id)} onChange={() => toggleGroupBeacon(beacon.id)} /><span className="group-beacon-label"><strong>{beacon.hostname}</strong><em>{beacon.note || '无备注'}</em></span><small>用户名：{beacon.username || '—'} · {beacon.platform} · {beacon.status}</small></label>)}</div>{groupBeaconIds.length > 0 && <div className="group-selected-beacons"><div className="eyebrow">CURRENT MEMBERS / 当前成员</div><div className="table group-member-table"><div className="tr th"><span>主机</span><span>Beacon ID</span><span>用户名</span><span>回连 IP</span><span>平台</span><span>状态</span></div>{groupBeaconIds.map(id => { const item = beacons.find(beacon => beacon.id === id); return item ? <div className="tr" key={id}><span>{item.hostname}</span><span className="mono beacon-id" title={item.id}>{item.id}</span><span><strong>{item.username || '—'}</strong></span><span className="mono">{item.remote_ip || item.client_ip || '—'}</span><span>{item.platform}</span><span><Status status={item.status} /></span></div> : null })}</div></div>}</div>
             <label className="group-field">批量下发命令（每行一条）<textarea value={groupBatchText} onChange={e => setGroupBatchText(e.target.value)} placeholder={"pwd\nls /tmp\nwhoami"} /></label>
             <div className="hint">分组只负责成员管理和手动批量下发；所有 Beacon 的自动命令在右侧统一设置。</div>
             {groupMsg && <div className="banner info">{groupMsg}</div>}
@@ -973,6 +974,7 @@ function Payloads({ listeners, embedded = false }) {
   const [maxInstances, setMaxInstances] = useState(3)
   const [name, setName] = useState('注册载荷')
   const [ttlSeconds, setTtlSeconds] = useState(0)
+  const [connectHost, setConnectHost] = useState('')
   const [opts, setOpts] = useState({ fast_interval: 5, slow_interval: 30, finish_delay: 5, jitter: 0.2, max_concurrent_tasks: 8, fallback_after_seconds: 300 })
   const [generated, setGenerated] = useState(null)
   const [obfBusy, setObfBusy] = useState('')
@@ -987,7 +989,7 @@ function Payloads({ listeners, embedded = false }) {
     e.preventDefault()
     if (dataPlane.status !== 'listening') { setMsg('数据面监听服务未开启，请先在文件管理最下方开启监听'); return }
     try {
-      const base = { name, ttl_seconds: Number(ttlSeconds || 0), public_url: dataPlane.public_url || `http://${window.location.hostname}:${dataPlane.port || 61325}`, ...opts }
+      const base = { name, ttl_seconds: Number(ttlSeconds || 0), public_host: connectHost.trim(), public_url: dataPlane.public_url || `http://${window.location.hostname}:${dataPlane.port || 61325}`, ...opts }
       let p
       if (payloadType === 'registration') p = await action('payload.generate_registration', { ...base, listener_id: listenerId, max_instances: Number(maxInstances || 3) })
       else p = await action('payload.generate_onetime', { ...base, listener_id: listenerId })
@@ -1014,6 +1016,7 @@ function Payloads({ listeners, embedded = false }) {
         {payloadType === 'registration' && <><label>最多注册实例数<input type="number" min="1" max="4294967295" value={maxInstances} onChange={e => setMaxInstances(e.target.value)} /></label><div className="hint">填写 1 到 4294967295 的正整数，不再提供无限注册选项。</div></>}
         <label>名称<input value={name} onChange={e => setName(e.target.value)} /></label>
         <label>Payload 有效期(秒，0=无限)<input type="number" min="0" value={ttlSeconds} onChange={e => setTtlSeconds(e.target.value)} /></label>
+        <label>回连 IP / 域名（可选，留空使用监听器地址）<input value={connectHost} onChange={e => setConnectHost(e.target.value)} placeholder="例如 192.168.1.10 或 c2.example.com" /></label>
         <div className="payload-options">
           <label>快速回连(s)<input type="number" step="0.5" value={opts.fast_interval} onChange={e => setOpts({ ...opts, fast_interval: e.target.value })} /></label>
           <label>缓慢回连(s)<input type="number" step="1" value={opts.slow_interval} onChange={e => setOpts({ ...opts, slow_interval: e.target.value })} title="空闲时的最大回连间隔，也决定任务最长等待时间" /></label>
@@ -2866,16 +2869,12 @@ function FileManagerPage({ beacons }) {
       if (file.size > 64 * 1024 * 1024) {
         const uploadId = (globalThis.crypto?.randomUUID?.() || `${Date.now()}_${Math.random().toString(16).slice(2)}`).replace(/-/g, '')
         const total = Math.ceil(file.size / chunkSize)
-        let fileSha256 = ''
-        if (globalThis.crypto?.subtle) {
-          const digest = await globalThis.crypto.subtle.digest('SHA-256', await file.arrayBuffer())
-          fileSha256 = Array.from(new Uint8Array(digest)).map(byte => byte.toString(16).padStart(2, '0')).join('')
-        }
+        const fileSha256 = await sha256FileInWorker(file)
         for (let index = 0; index < total; index += 1) {
           const chunk = file.slice(index * chunkSize, Math.min(file.size, (index + 1) * chunkSize))
           const response = await fetch('/api/file-manager/upload-chunk', {
             method: 'POST',
-            headers: { ...auth(), 'X-Upload-Id': uploadId, 'X-Chunk-Index': String(index), 'X-Chunk-Total': String(total), 'X-File-Name': encodeURIComponent(file.name), ...(fileSha256 ? { 'X-File-SHA256': fileSha256 } : {}) },
+            headers: { ...auth(), 'X-Upload-Id': uploadId, 'X-Chunk-Index': String(index), 'X-Chunk-Total': String(total), 'X-File-Name': encodeURIComponent(file.name),  'X-File-SHA256': fileSha256  },
             body: chunk,
           })
           if (!response.ok) throw new Error(`分片上传失败：HTTP ${response.status}（${index + 1}/${total}）`)

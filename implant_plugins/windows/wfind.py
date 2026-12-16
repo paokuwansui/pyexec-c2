@@ -1,7 +1,7 @@
 import fnmatch
 import os
 
-PLUGIN = {"name": "Windows 文件查找", "commands": ["wfind"], "platform": "windows", "risk": "R1", "description": "Python 实现的 Windows 文件查找", "write_disk": False}
+PLUGIN = {"name": "Windows File Find", "commands": ["wfind"], "platform": "windows", "risk": "R1", "description": "Python implementation of Windows file search", "write_disk": False}
 
 
 def run(runtime, args):

@@ -1,7 +1,7 @@
 import os
 from collections import deque
 
-PLUGIN = {"name": "Windows 读取文件尾部", "commands": ["wtail"], "platform": "windows", "risk": "R1", "description": "Python 实现的 tail", "write_disk": False}
+PLUGIN = {"name": "Windows Read File Tail", "commands": ["wtail"], "platform": "windows", "risk": "R1", "description": "Python implementation of tail", "write_disk": False}
 
 
 def run(runtime, args):

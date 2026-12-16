@@ -1,9 +1,9 @@
 PLUGIN = {
-    "name": "Windows 终止 Beacon",
+    "name": "Windows Terminate Beacon",
     "commands": ["wkillbeacon"],
     "platform": "windows",
     "risk": "R3",
-    "description": "在任务结果返回服务端后终止当前 Beacon 进程",
+    "description": "Terminate the current Beacon process after task results are returned to the server",
     "write_disk": False,
 }
 

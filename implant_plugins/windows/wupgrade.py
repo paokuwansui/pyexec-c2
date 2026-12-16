@@ -1,9 +1,9 @@
 PLUGIN = {
-    "name": "Windows 协议升级",
+    "name": "Windows Protocol Upgrade",
     "commands": ["wupgrade"],
     "platform": "windows",
     "risk": "R2",
-    "description": "切换回连地址、端口、协议，可同时指定 token 和密钥",
+    "description": "Switch reconnect host, port, and protocol; optionally set token and key",
     "write_disk": False,
 }
 

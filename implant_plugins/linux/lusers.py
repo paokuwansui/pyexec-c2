@@ -1,6 +1,6 @@
 import pwd
 
-PLUGIN = {"name": "Linux 用户列表", "commands": ["lusers"], "platform": "linux", "risk": "R1", "description": "Python 读取 /etc/passwd 用户列表", "write_disk": False}
+PLUGIN = {"name": "Linux User List", "commands": ["lusers"], "platform": "linux", "risk": "R1", "description": "Python read /etc/passwd user list", "write_disk": False}
 
 
 def run(runtime, args):

@@ -1,7 +1,7 @@
 import os
 import signal
 
-PLUGIN = {"name": "Linux 终止进程", "commands": ["lkill"], "platform": "linux", "risk": "R3", "description": "Python os.kill 终止进程", "write_disk": False}
+PLUGIN = {"name": "Linux Terminate Process", "commands": ["lkill"], "platform": "linux", "risk": "R3", "description": "Terminate process via Python os.kill", "write_disk": False}
 
 
 def run(runtime, args):

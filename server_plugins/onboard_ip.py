@@ -1,10 +1,10 @@
 from server_core.onboard_rules import evaluate_targets
 
 PLUGIN = {
-    "name": "上线校验-来源 IP",
+    "name": "Onboarding Check - Source IP",
     "kind": "server",
     "onboarding": True,
-    "description": "服务端直接校验回连 IP，不下发探针",
+    "description": "Server-side validation of the connecting IP without sending a probe",
 }
 
 PROBE_FUNCTION = ""

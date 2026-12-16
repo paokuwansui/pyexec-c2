@@ -1,8 +1,8 @@
 PLUGIN = {
-    "name": "上线校验-运行时长",
+    "name": "Onboarding Check - Uptime",
     "kind": "server",
     "onboarding": True,
-    "description": "载荷端返回系统运行时长，服务端执行允许/拒绝正则或最小阈值",
+    "description": "Payload returns system uptime; server applies allow/deny regex or threshold",
 }
 
 PROBE_FUNCTION = "probe_onboard_uptime"

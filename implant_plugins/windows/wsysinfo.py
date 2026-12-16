@@ -10,7 +10,7 @@ PLUGIN = {
     "commands": ["wsysinfo"],
     "platform": "windows",
     "risk": "R0",
-    "description": "Python 实现的 Windows 系统信息",
+    "description": "Python implementation of Windows system information",
     "write_disk": False,
 }
 

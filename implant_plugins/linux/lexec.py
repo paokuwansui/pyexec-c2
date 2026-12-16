@@ -1,6 +1,6 @@
 import subprocess
 
-PLUGIN = {"name": "Linux Bash 执行", "commands": ["lexec"], "platform": "linux", "risk": "R3", "description": "显式通过 /bin/bash -lc 执行命令（危险能力）", "write_disk": False}
+PLUGIN = {"name": "Linux Bash Execution", "commands": ["lexec"], "platform": "linux", "risk": "R3", "description": "Explicitly execute commands via /bin/bash -lc (high-risk capability)", "write_disk": False}
 
 
 def run(runtime, args):

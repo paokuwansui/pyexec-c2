@@ -1,10 +1,10 @@
 from server_core.onboard_rules import evaluate_targets
 
 PLUGIN = {
-    "name": "上线校验-运行路径",
+    "name": "Onboarding Check - Runtime Path",
     "kind": "server",
     "onboarding": True,
-    "description": "载荷端返回 cwd、argv0、exe 路径，服务端执行允许/拒绝正则",
+    "description": "Payload returns cwd, argv0, and exe path; server applies allow/deny regex",
 }
 
 PROBE_FUNCTION = "probe_onboard_path"

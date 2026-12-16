@@ -1,11 +1,11 @@
 import os
 
 PLUGIN = {
-    "name": "Windows 读文件",
+    "name": "Windows Read File",
     "commands": ["wcat"],
     "platform": "windows",
     "risk": "R1",
-    "description": "Python 实现的 Windows type 等效读文件",
+    "description": "Python implementation of Windows type file reading",
     "write_disk": False,
 }
 

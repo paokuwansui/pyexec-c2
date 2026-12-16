@@ -4,11 +4,11 @@ import stat
 import time
 
 PLUGIN = {
-    "name": "Windows 列目录",
+    "name": "Windows List Directory",
     "commands": ["wls"],
     "platform": "windows",
     "risk": "R0",
-    "description": "Python 实现的 Windows 目录列表",
+    "description": "Python implementation of Windows directory listing",
     "write_disk": False,
 }
 

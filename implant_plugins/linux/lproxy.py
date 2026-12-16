@@ -4,11 +4,11 @@ import threading
 import time
 
 PLUGIN = {
-    "name": "Linux 反向代理会话",
+    "name": "Linux Reverse Proxy Session",
     "commands": ["lproxy"],
     "platform": "linux",
     "risk": "R3",
-    "description": "为服务端 SOCKS5 网关提供目标端 socket 会话",
+    "description": "Provide target-side socket sessions for the server SOCKS5 gateway",
     "write_disk": False,
 }
 

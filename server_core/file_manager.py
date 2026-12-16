@@ -38,8 +38,12 @@ class FileTransferStore:
         self.artifacts_dir = self.root / "artifacts"
         self.tickets_dir = self.root / "tickets"
         self.tmp_dir = self.root / "tmp"
-        for directory in (self.blobs_dir, self.artifacts_dir, self.tickets_dir, self.tmp_dir):
+        for directory in (self.root, self.blobs_dir, self.artifacts_dir, self.tickets_dir, self.tmp_dir):
             directory.mkdir(parents=True, exist_ok=True)
+            try:
+                directory.chmod(0o700)
+            except OSError:
+                pass
         self.settings_path = self.root / "settings.json"
         self.token_key_path = self.root / "token.key"
         self._ticket_lock = threading.RLock()
@@ -91,10 +95,10 @@ class FileTransferStore:
     def _fernet(self) -> Fernet:
         if not self.token_key_path.exists():
             self.token_key_path.write_bytes(Fernet.generate_key())
-            try:
-                self.token_key_path.chmod(0o600)
-            except OSError:
-                pass
+        try:
+            self.token_key_path.chmod(0o600)
+        except OSError:
+            pass
         return Fernet(self.token_key_path.read_bytes().strip())
 
     def _encrypt_token(self, token: str) -> str:
@@ -508,6 +512,10 @@ class FileTransferStore:
         storage_filename = filename or self.storage_name(name)
         folder_path = self.blobs_dir / storage_folder
         folder_path.mkdir(parents=True, exist_ok=True)
+        try:
+            folder_path.chmod(0o700)
+        except OSError:
+            pass
         target = folder_path / storage_filename
         root = self.blobs_dir.resolve()
         if not target.resolve().is_relative_to(root):
@@ -623,8 +631,12 @@ class FileManager:
         updated = self.store.update_ticket(ticket_id, args)
         if not updated:
             raise ValueError("ticket not found")
-        path = self.store.url_path_for_record(updated)
-        return self._with_url({**updated, "url_path": path})
+        url_path = ""
+        for row in self.store.list_tickets(include_url=True):
+            if str(row.get("id", "")) == str(ticket_id):
+                url_path = str(row.get("url_path") or "")
+                break
+        return self._with_url({**updated, **({"url_path": url_path} if url_path else {})})
 
     def delete_invalid_tickets(self) -> dict:
         deleted = self.store.delete_invalid_tickets()

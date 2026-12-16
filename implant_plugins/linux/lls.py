@@ -6,11 +6,11 @@ import stat
 import time
 
 PLUGIN = {
-    "name": "Linux 列目录",
+    "name": "Linux List Directory",
     "commands": ["lls"],
     "platform": "linux",
     "risk": "R0",
-    "description": "Python 实现的 Linux 目录列表",
+    "description": "Python implementation of Linux directory listing",
     "write_disk": False,
 }
 

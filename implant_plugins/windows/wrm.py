@@ -1,7 +1,7 @@
 import os
 import shutil
 
-PLUGIN = {"name": "Windows 删除文件或目录", "commands": ["wrm"], "platform": "windows", "risk": "R3", "description": "Python 删除文件/目录", "write_disk": True}
+PLUGIN = {"name": "Windows Remove File or Directory", "commands": ["wrm"], "platform": "windows", "risk": "R3", "description": "Python file/directory removal", "write_disk": True}
 
 
 def run(runtime, args):

@@ -2,11 +2,11 @@ import ctypes
 from ctypes import wintypes
 
 PLUGIN = {
-    "name": "Windows 进程列表",
+    "name": "Windows Process List",
     "commands": ["wps"],
     "platform": "windows",
     "risk": "R0",
-    "description": "Windows EnumProcesses 进程列表",
+    "description": "Windows EnumProcesses process list",
     "write_disk": False,
 }
 

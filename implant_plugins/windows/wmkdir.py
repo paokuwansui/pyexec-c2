@@ -1,6 +1,6 @@
 import os
 
-PLUGIN = {"name": "Windows 创建目录", "commands": ["wmkdir"], "platform": "windows", "risk": "R2", "description": "Python 递归创建目录", "write_disk": True}
+PLUGIN = {"name": "Windows Make Directory", "commands": ["wmkdir"], "platform": "windows", "risk": "R2", "description": "Python recursive directory creation", "write_disk": True}
 
 
 def run(runtime, args):

@@ -1,7 +1,7 @@
 import os
 import shutil
 
-PLUGIN = {"name": "Linux 移动或重命名", "commands": ["lmv"], "platform": "linux", "risk": "R2", "description": "Python 移动/重命名", "write_disk": True}
+PLUGIN = {"name": "Linux Move or Rename", "commands": ["lmv"], "platform": "linux", "risk": "R2", "description": "Python move/rename", "write_disk": True}
 
 
 def run(runtime, args):

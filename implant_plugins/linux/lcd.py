@@ -1,11 +1,11 @@
 import os
 
 PLUGIN = {
-    "name": "Linux cd 切换目录",
+    "name": "Linux cd",
     "commands": ["lcd"],
     "platform": "linux",
     "risk": "R0",
-    "description": "Python os.chdir 实现的当前工作目录切换",
+    "description": "Change current working directory via Python os.chdir",
     "write_disk": False,
 }
 

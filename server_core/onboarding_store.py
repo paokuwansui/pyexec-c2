@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 from pathlib import Path
 from typing import Any, Callable
@@ -52,12 +53,23 @@ class OnboardingStore:
             payload = json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")
             encrypted = self._fernet.encrypt(payload)
             tmp = self.path.with_suffix(".tmp")
-            tmp.write_bytes(encrypted)
+            with tmp.open("wb") as handle:
+                handle.write(encrypted)
+                handle.flush()
+                os.fsync(handle.fileno())
             try:
                 tmp.chmod(0o600)
             except OSError:
                 pass
             tmp.replace(self.path)
+            try:
+                dir_fd = os.open(self.directory, os.O_RDONLY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+            except OSError:
+                pass
 
     def update(self, mutator: Callable[[dict], Any]) -> Any:
         with self._lock:

@@ -1370,15 +1370,23 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
         body = await request.json()
         supplied = request.headers.get("x-client-key", "")
         candidate = str(body.get("token", ""))
-        active_server, current_token = active_config()
-        client_host = request.client.host if request.client else ""
-        is_local = client_host in {"127.0.0.1", "::1", "localhost", "testclient"}
-        if current_token:
-            if not supplied or not hmac.compare_digest(supplied, current_token):
-                raise HTTPException(status_code=401, detail=None)
-        elif not is_local:
+        active_server, _ = active_config()
+        target_server = str(body.get("server") or active_server).rstrip("/")
+        if not candidate or not supplied or not hmac.compare_digest(supplied, candidate):
             raise HTTPException(status_code=401, detail=None)
-        if not candidate:
+        if not safe_server_url(target_server):
+            raise HTTPException(status_code=401, detail=None)
+        try:
+            check = urllib.request.Request(
+                target_server + "/api/session",
+                headers={"Authorization": f"Bearer {candidate}"},
+                method="GET",
+            )
+            with urllib.request.urlopen(check, timeout=15) as response:
+                role = str(json.loads(response.read().decode("utf-8")).get("role", ""))
+        except Exception:
+            raise HTTPException(status_code=401, detail=None)
+        if role != "human":
             raise HTTPException(status_code=401, detail=None)
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         cfg_path.write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")

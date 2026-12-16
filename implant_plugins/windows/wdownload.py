@@ -5,11 +5,11 @@ import os
 from urllib.parse import urlsplit
 
 PLUGIN = {
-    "name": "Windows 文件收集",
+    "name": "Windows File Collect",
     "commands": ["wdownload"],
     "platform": "windows",
     "risk": "R2",
-    "description": "将目标文件通过 61325 随机路径流式上传到服务端文件管理",
+    "description": "Stream a target file to server file management through a random 61325 path",
     "write_disk": False,
 }
 

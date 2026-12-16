@@ -1,7 +1,7 @@
 import os
 from collections import deque
 
-PLUGIN = {"name": "Linux 读取文件尾部", "commands": ["ltail"], "platform": "linux", "risk": "R1", "description": "Python 实现的 tail", "write_disk": False}
+PLUGIN = {"name": "Linux Read File Tail", "commands": ["ltail"], "platform": "linux", "risk": "R1", "description": "Python implementation of tail", "write_disk": False}
 
 
 def run(runtime, args):

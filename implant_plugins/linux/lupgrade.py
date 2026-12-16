@@ -1,9 +1,9 @@
 PLUGIN = {
-    "name": "Linux 协议升级",
+    "name": "Linux Protocol Upgrade",
     "commands": ["lupgrade"],
     "platform": "linux",
     "risk": "R2",
-    "description": "切换回连地址、端口、协议，可同时指定 token 和密钥",
+    "description": "Switch reconnect host, port, and protocol; optionally set token and key",
     "write_disk": False,
 }
 

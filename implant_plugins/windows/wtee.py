@@ -3,11 +3,11 @@ import hashlib
 import os
 
 PLUGIN = {
-    "name": "Windows tee 写入文件",
+    "name": "Windows tee Write File",
     "commands": ["wtee"],
     "platform": "windows",
     "risk": "R2",
-    "description": "Python 实现的 tee 写入",
+    "description": "Python implementation of tee write",
     "write_disk": True,
 }
 

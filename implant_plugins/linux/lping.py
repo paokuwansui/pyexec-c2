@@ -2,11 +2,11 @@ import socket
 import time
 
 PLUGIN = {
-    "name": "Linux 主机存活探测",
+    "name": "Linux Host Probe",
     "commands": ["lping"],
     "platform": "linux",
     "risk": "R1",
-    "description": "Python TCP 多端口探测主机存活（无需 shell ping）",
+    "description": "Python multi-port TCP host probe (no shell ping)",
     "write_disk": False,
 }
 

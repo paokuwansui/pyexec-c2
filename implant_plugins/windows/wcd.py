@@ -1,11 +1,11 @@
 import os
 
 PLUGIN = {
-    "name": "Windows cd 切换目录",
+    "name": "Windows cd",
     "commands": ["wcd"],
     "platform": "windows",
     "risk": "R0",
-    "description": "Python os.chdir 实现的当前工作目录切换",
+    "description": "Change current working directory via Python os.chdir",
     "write_disk": False,
 }
 

@@ -1,9 +1,9 @@
 PLUGIN = {
-    "name": "Windows Python 代码片段",
+    "name": "Windows Python Snippet",
     "commands": ["wpython"],
     "platform": "windows",
     "risk": "R3",
-    "description": "执行服务端下发的 raw Python 代码片段",
+    "description": "Execute raw Python code sent by the server",
     "write_disk": False,
 }
 

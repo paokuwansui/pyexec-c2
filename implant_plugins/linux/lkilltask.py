@@ -1,9 +1,9 @@
 PLUGIN = {
-    "name": "Linux 终止运行任务",
+    "name": "Linux Terminate Running Task",
     "commands": ["lkilltask"],
     "platform": "linux",
     "risk": "R2",
-    "description": "强制终止 Beacon 上正在运行的指定任务",
+    "description": "Force-terminate a specified running task on the Beacon",
     "write_disk": False,
 }
 

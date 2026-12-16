@@ -4,11 +4,11 @@ import struct
 from ctypes import wintypes
 
 PLUGIN = {
-    "name": "Windows 网络连接",
+    "name": "Windows Network Connections",
     "commands": ["wnetstat"],
     "platform": "windows",
     "risk": "R1",
-    "description": "Windows GetExtendedTcpTable 连接列表",
+    "description": "Windows GetExtendedTcpTable connection list",
     "write_disk": False,
 }
 

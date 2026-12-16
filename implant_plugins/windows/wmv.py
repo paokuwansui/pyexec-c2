@@ -1,7 +1,7 @@
 import os
 import shutil
 
-PLUGIN = {"name": "Windows 移动或重命名", "commands": ["wmv"], "platform": "windows", "risk": "R2", "description": "Python 移动/重命名", "write_disk": True}
+PLUGIN = {"name": "Windows Move or Rename", "commands": ["wmv"], "platform": "windows", "risk": "R2", "description": "Python move/rename", "write_disk": True}
 
 
 def run(runtime, args):

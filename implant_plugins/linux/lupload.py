@@ -3,11 +3,11 @@ import os
 import urllib.request
 
 PLUGIN = {
-    "name": "Linux 文件下发",
+    "name": "Linux File Push",
     "commands": ["lupload"],
     "platform": "linux",
     "risk": "R2",
-    "description": "从 61325 随机路径流式下载服务端文件到目标",
+    "description": "Stream a server file from a random 61325 path to the target",
     "write_disk": True,
 }
 

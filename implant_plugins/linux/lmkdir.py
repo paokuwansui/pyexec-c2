@@ -1,6 +1,6 @@
 import os
 
-PLUGIN = {"name": "Linux 创建目录", "commands": ["lmkdir"], "platform": "linux", "risk": "R2", "description": "Python 递归创建目录", "write_disk": True}
+PLUGIN = {"name": "Linux Make Directory", "commands": ["lmkdir"], "platform": "linux", "risk": "R2", "description": "Python recursive directory creation", "write_disk": True}
 
 
 def run(runtime, args):

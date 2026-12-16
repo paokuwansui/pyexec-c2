@@ -1,8 +1,8 @@
 PLUGIN = {
-    "name": "上线校验-CPU",
+    "name": "Onboarding Check - CPU",
     "kind": "server",
     "onboarding": True,
-    "description": "载荷端返回 CPU 核心数，服务端执行允许/拒绝正则或最小阈值",
+    "description": "Payload returns CPU core count; server applies allow/deny regex or threshold",
 }
 
 PROBE_FUNCTION = "probe_onboard_cpu"

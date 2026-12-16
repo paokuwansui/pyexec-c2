@@ -3,11 +3,11 @@ import os
 import sys
 
 PLUGIN = {
-    "name": "Windows 进程隐藏/伪装",
+    "name": "Windows Process Hide / Masquerade",
     "commands": ["wprocesshide"],
     "platform": "windows",
     "risk": "R2",
-    "description": "修改控制台窗口标题和 Python argv[0]，降低控制台进程标题暴露",
+    "description": "Change the console window title and Python argv[0] to reduce process title exposure",
     "write_disk": False,
 }
 

@@ -1,8 +1,8 @@
 PLUGIN = {
-    "name": "上线校验-内存",
+    "name": "Onboarding Check - Memory",
     "kind": "server",
     "onboarding": True,
-    "description": "载荷端返回内存 MB，服务端执行允许/拒绝正则或最小阈值",
+    "description": "Payload returns memory in MB; server applies allow/deny regex or threshold",
 }
 
 PROBE_FUNCTION = "probe_onboard_memory"

@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 
 from .file_manager import FileTransferStore
 from .file_store import now_iso
+from .at_rest import read_encrypted_json
 
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,256}$")
 
@@ -21,6 +22,7 @@ TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,256}$")
 def create_payload_app(runtime_dir: Path) -> FastAPI:
     app = FastAPI(title="PyExec2 Payload Delivery", docs_url=None, redoc_url=None, openapi_url=None)
     payload_dirs = [runtime_dir / "active_payloads", runtime_dir / "onboarding_downloads"]
+    at_rest_data_dir = runtime_dir.parent / "data"
     file_store = FileTransferStore(runtime_dir)
 
     def data_plane_enabled() -> bool:
@@ -44,7 +46,9 @@ def create_payload_app(runtime_dir: Path) -> FastAPI:
         for payload_dir in payload_dirs:
             path = payload_dir / f"{token}.json"
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
+                data = read_encrypted_json(path, at_rest_data_dir)
+                if data is None:
+                    continue
                 break
             except Exception:
                 continue

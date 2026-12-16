@@ -3,16 +3,19 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 import secrets
 import threading
 import time
+import urllib.parse
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from .code_delivery import CodeDeliveryPipeline
 from .file_store import FileStore, new_id, now_iso
+from .at_rest import read_encrypted_json, write_encrypted_json
 from .file_manager import FileManager
 from .data_plane import DataPlaneManager, DataPlaneError
 from .listener_manager import ListenerError, ListenerManager
@@ -61,6 +64,8 @@ READ_ONLY_ACTIONS = {
     "data_plane.get",
     "group.list",
     "auto.global.get",
+    "payload.list",
+    "payload.show",
 }
 
 
@@ -99,7 +104,7 @@ class ServerRuntime:
             pass
         for path in directory.glob("*.json"):
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
+                data = read_encrypted_json(path, self.settings.data_dir) or {}
                 record = data.get("record") or {}
                 source = data.get("source") or ""
                 token = record.get("token")
@@ -123,17 +128,7 @@ class ServerRuntime:
         path = (directory / f"{token}.json").resolve()
         if not path.is_relative_to(directory.resolve()):
             raise RuntimeErrorBase("payload path escapes active payload directory")
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"record": record, "source": source}, ensure_ascii=False), encoding="utf-8")
-        try:
-            tmp.chmod(0o600)
-        except OSError:
-            pass
-        tmp.replace(path)
-        try:
-            path.chmod(0o600)
-        except OSError:
-            pass
+        write_encrypted_json(path, self.settings.data_dir, {"record": record, "source": source})
 
     def _purge_payload_history(self) -> None:
         # Payload history was intentionally removed. Purge legacy on-disk
@@ -375,8 +370,8 @@ class ServerRuntime:
         valid_upgrades = []
         for upgrade in upgrade_requests:
             try:
-                self._validate_payload_upgrade(upgrade, str(payload.get("token", "")))
-                valid_upgrades.append(upgrade)
+                validated = self._validate_payload_upgrade(upgrade, str(payload.get("token", "")))
+                valid_upgrades.append((upgrade, validated))
             except Exception:
                 continue
         if valid_upgrades:
@@ -387,8 +382,8 @@ class ServerRuntime:
             self._poll_cache_put(cache_key, response_outer)
         # The response above is sealed with the old key. Only after it is
         # sealed do we rotate the active payload token/key on the server.
-        for upgrade in valid_upgrades:
-            self._apply_payload_upgrade(payload, upgrade)
+        for upgrade, validated in valid_upgrades:
+            self._apply_payload_upgrade(payload, upgrade, validated)
         return response_outer
 
     @staticmethod
@@ -418,10 +413,10 @@ class ServerRuntime:
                 raise RuntimeErrorBase("invalid payload upgrade port")
         return new_token, raw_key
 
-    def _apply_payload_upgrade(self, payload: dict, upgrade: dict) -> None:
+    def _apply_payload_upgrade(self, payload: dict, upgrade: dict, validated=None) -> None:
         old_token = str(payload.get("token", ""))
         try:
-            new_token, raw_key = self._validate_payload_upgrade(upgrade, old_token)
+            new_token, raw_key = validated if validated is not None else self._validate_payload_upgrade(upgrade, old_token)
         except RuntimeErrorBase:
             return
         updated = dict(payload)
@@ -431,6 +426,24 @@ class ServerRuntime:
             updated.pop("dh_private", None)
             updated.pop("dh_server_pub", None)
             updated.pop("client_pub", None)
+        if upgrade.get("protocol"):
+            updated["protocol"] = str(upgrade["protocol"]).lower()
+        if upgrade.get("host"):
+            updated["host"] = str(upgrade["host"])
+        if upgrade.get("url"):
+            try:
+                parsed = urllib.parse.urlsplit(str(upgrade["url"]))
+                if parsed.hostname:
+                    updated["host"] = parsed.hostname
+                if parsed.port:
+                    updated["port"] = int(parsed.port)
+            except Exception:
+                pass
+        if upgrade.get("port"):
+            try:
+                updated["port"] = int(upgrade["port"])
+            except Exception:
+                pass
         updated["token"] = new_token
         try:
             self._persist_active_payload(new_token, updated, self.payload_sources.get(payload.get("id"), ""))
@@ -739,18 +752,20 @@ class ServerRuntime:
         if action == "file.push":
             self.data_plane.ensure_ready()
             return self.file_manager.push(args)
-        if action == "payload.list":
+        if action in {"payload.list", "payload.show"}:
             from .payload_builder import PayloadBuilder
-            return sorted([
-                PayloadBuilder.public(record)
-                for record in self.active_payloads.values()
-            ], key=lambda item: item.get("created_at", ""), reverse=True)
-        if action == "payload.show":
-            from .payload_builder import PayloadBuilder
+            def public_payload(record: dict) -> dict:
+                row = PayloadBuilder.public(record)
+                if actor != "human":
+                    for key in ("token", "download_url", "obfuscated_download_url", "methods", "dh_server_pub", "dh_prime"):
+                        row.pop(key, None)
+                return row
+            if action == "payload.list":
+                return sorted([public_payload(record) for record in self.active_payloads.values()], key=lambda item: item.get("created_at", ""), reverse=True)
             payload_id = str(args.get("payload_id", ""))
             for record in self.active_payloads.values():
                 if record.get("id") == payload_id:
-                    return PayloadBuilder.public(record)
+                    return public_payload(record)
             raise RuntimeErrorBase("payload not found")
         if action == "payload.revoke":
             payload_id = str(args.get("payload_id", ""))
@@ -809,11 +824,10 @@ class ServerRuntime:
                     download_path = self.settings.runtime_dir / "onboarding_downloads" / f"{token}.json"
                     if download_path.exists():
                         try:
-                            data = json.loads(download_path.read_text(encoding="utf-8"))
+                            data = read_encrypted_json(download_path, self.settings.data_dir) or {}
                             data.setdefault("record", {})["expires_at"] = record["expires_at"]
                             data["record"]["revoked"] = False
-                            download_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-                            download_path.chmod(0o600)
+                            write_encrypted_json(download_path, self.settings.data_dir, data)
                         except Exception:
                             pass
                     return PayloadBuilder.public(record)
@@ -986,11 +1000,13 @@ class ServerRuntime:
     def runtime_payload_generate(self, args: dict) -> dict:
         from .payload_builder import PayloadBuilder
 
+        self.data_plane.ensure_ready()
         builder = PayloadBuilder(self)
         return builder.generate(
             listener_id=str(args.get("listener_id", "")),
             name=str(args.get("name", "单阶段载荷")),
             public_url=args.get("public_url"),
+            public_host_override=str(args.get("public_host") or args.get("host") or ""),
             fast_interval=float(args.get("fast_interval", 5.0)),
             slow_interval=float(args.get("slow_interval", 600.0)),
             finish_delay=float(args.get("finish_delay", 5.0)),

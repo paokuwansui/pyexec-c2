@@ -3,11 +3,11 @@ import hashlib
 import os
 
 PLUGIN = {
-    "name": "Windows dd 分块读写",
+    "name": "Windows dd Read/Write",
     "commands": ["wdd"],
     "platform": "windows",
     "risk": "R2",
-    "description": "Python 实现的 dd 分块读写，供文件上传下载和命令行使用",
+    "description": "Python implementation of dd block read/write for file upload, download, and command line use",
     "write_disk": True,
 }
 

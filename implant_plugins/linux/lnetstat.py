@@ -3,11 +3,11 @@ import socket
 import struct
 
 PLUGIN = {
-    "name": "Linux 网络连接",
+    "name": "Linux Network Connections",
     "commands": ["lnetstat"],
     "platform": "linux",
     "risk": "R1",
-    "description": "读取 /proc/net/tcp/udp 连接",
+    "description": "Read /proc/net/tcp/udp connections",
     "write_disk": False,
 }
 

@@ -1,9 +1,9 @@
 PLUGIN = {
-    "name": "Windows 独立 Fork",
+    "name": "Windows Standalone Fork",
     "commands": ["wfork"],
     "platform": "windows",
     "risk": "R2",
-    "description": "复制出一个参数完全相同的独立 Beacon 进程；两个进程互不依赖",
+    "description": "Fork an independent Beacon process with identical parameters; both processes are independent",
     "write_disk": False,
 }
 

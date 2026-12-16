@@ -1,7 +1,7 @@
 import json
 import os
 
-PLUGIN = {"name": "Windows 环境变量", "commands": ["wenv"], "platform": "windows", "risk": "R1", "description": "Python 实现的 env", "write_disk": False}
+PLUGIN = {"name": "Windows Environment Variables", "commands": ["wenv"], "platform": "windows", "risk": "R1", "description": "Python implementation of env", "write_disk": False}
 
 
 def run(runtime, args):

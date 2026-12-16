@@ -1,7 +1,7 @@
 import os
 import shutil
 
-PLUGIN = {"name": "Windows 复制文件或目录", "commands": ["wcp"], "platform": "windows", "risk": "R2", "description": "Python 复制文件/目录", "write_disk": True}
+PLUGIN = {"name": "Windows Copy File or Directory", "commands": ["wcp"], "platform": "windows", "risk": "R2", "description": "Python file/directory copy", "write_disk": True}
 
 
 def run(runtime, args):

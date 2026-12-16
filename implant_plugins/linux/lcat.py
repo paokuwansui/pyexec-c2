@@ -1,11 +1,11 @@
 import os
 
 PLUGIN = {
-    "name": "Linux 读文件",
+    "name": "Linux Read File",
     "commands": ["lcat"],
     "platform": "linux",
     "risk": "R1",
-    "description": "Python 实现的 Linux cat",
+    "description": "Python implementation of Linux cat",
     "write_disk": False,
 }
 

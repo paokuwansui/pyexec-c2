@@ -31,7 +31,7 @@ async def handle_client(runtime, listener, reader, writer):
             payload = json.dumps(response).encode("utf-8")
             writer.write(struct.pack(">I", len(payload)) + payload)
             await writer.drain()
-    except (asyncio.IncompleteReadError, ConnectionError, json.JSONDecodeError):
+    except (asyncio.IncompleteReadError, ConnectionError, asyncio.TimeoutError, json.JSONDecodeError):
         return
     finally:
         try:

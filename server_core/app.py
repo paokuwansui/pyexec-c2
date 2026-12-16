@@ -214,7 +214,10 @@ def create_app(runtime: ServerRuntime) -> FastAPI:
                     digest.update(blob)
                     out.write(blob)
             expected = str(request.headers.get("x-file-sha256", "")).lower()
-            if expected and digest.hexdigest() != expected:
+            if not expected:
+                temp.unlink(missing_ok=True)
+                raise ValueError("missing file sha256")
+            if digest.hexdigest() != expected:
                 temp.unlink(missing_ok=True)
                 raise ValueError("upload hash mismatch")
             name = runtime.file_manager.store.safe_name(urllib.parse.unquote(request.headers.get("x-file-name", "browser-upload.bin")))

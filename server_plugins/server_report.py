@@ -2,11 +2,11 @@ import json
 import platform
 
 PLUGIN = {
-    "name": "服务端报告",
+    "name": "Server Report",
     "commands": ["server.report"],
     "platform": "all",
     "risk": "R0",
-    "description": "生成服务端运行摘要并演示服务端插件运行时访问",
+    "description": "Generate a server runtime summary and demonstrate server plugin runtime access",
 }
 
 

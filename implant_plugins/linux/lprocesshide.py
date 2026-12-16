@@ -3,11 +3,11 @@ import os
 import sys
 
 PLUGIN = {
-    "name": "Linux 进程隐藏/伪装",
+    "name": "Linux Process Hide / Masquerade",
     "commands": ["lprocesshide"],
     "platform": "linux",
     "risk": "R2",
-    "description": "改写 prctl comm、glibc 程序名和 Python argv[0]，降低进程名暴露",
+    "description": "Rewrite prctl comm, glibc program name, and Python argv[0] to reduce process name exposure",
     "write_disk": False,
 }
 

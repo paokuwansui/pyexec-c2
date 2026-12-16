@@ -4,11 +4,11 @@ import threading
 import time
 
 PLUGIN = {
-    "name": "Windows 反向代理会话",
+    "name": "Windows Reverse Proxy Session",
     "commands": ["wproxy"],
     "platform": "windows",
     "risk": "R3",
-    "description": "为服务端 SOCKS5 网关提供目标端 socket 会话",
+    "description": "Provide target-side socket sessions for the server SOCKS5 gateway",
     "write_disk": False,
 }
 

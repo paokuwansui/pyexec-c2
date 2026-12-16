@@ -1,7 +1,7 @@
 import getpass
 import os
 
-PLUGIN = {"name": "Windows 当前用户", "commands": ["wwhoami"], "platform": "windows", "risk": "R0", "description": "Python 实现的 whoami", "write_disk": False}
+PLUGIN = {"name": "Windows Current User", "commands": ["wwhoami"], "platform": "windows", "risk": "R0", "description": "Python implementation of whoami", "write_disk": False}
 
 
 def run(runtime, args):

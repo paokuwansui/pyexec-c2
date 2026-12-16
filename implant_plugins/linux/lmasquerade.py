@@ -3,11 +3,11 @@ import ctypes
 import os
 
 PLUGIN = {
-    "name": "Linux 进程伪装",
+    "name": "Linux Process Masquerade",
     "commands": ["lmasquerade"],
     "platform": "linux",
     "risk": "R1",
-    "description": "修改当前 Beacon 进程的 prctl comm 名称，并尽力改写 glibc 的 __progname / program_invocation_name",
+    "description": "Change the current Beacon process prctl comm name and best-effort rewrite glibc __progname / program_invocation_name",
     "write_disk": False,
 }
 
@@ -53,8 +53,8 @@ def run(runtime, args):
             "applied": applied,
             "truncated": len(raw) > 15,
         }
-        runtime.emit(f"进程伪装已应用：{applied}" + ("（prctl 名称限制为 15 字节）" if result["truncated"] else ""))
+        runtime.emit(f"Process masquerade applied: {applied}" + (" (prctl name limited to 15 bytes)" if result["truncated"] else ""))
         return result
     except Exception as exc:
-        runtime.emit(f"进程伪装失败：{exc}")
+        runtime.emit(f"Process masquerade failed: {exc}")
         return {"ok": False, "error": str(exc), "requested": name}

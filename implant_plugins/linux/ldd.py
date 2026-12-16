@@ -3,11 +3,11 @@ import hashlib
 import os
 
 PLUGIN = {
-    "name": "Linux dd 分块读写",
+    "name": "Linux dd Read/Write",
     "commands": ["ldd"],
     "platform": "linux",
     "risk": "R2",
-    "description": "Python 实现的 dd 分块读写，供文件上传下载和命令行使用",
+    "description": "Python implementation of dd block read/write for file upload, download, and command line use",
     "write_disk": True,
 }
 

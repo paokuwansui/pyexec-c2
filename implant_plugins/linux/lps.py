@@ -3,11 +3,11 @@ import pwd
 import time
 
 PLUGIN = {
-    "name": "Linux 进程列表",
+    "name": "Linux Process List",
     "commands": ["lps"],
     "platform": "linux",
     "risk": "R0",
-    "description": "类似 ps -ef 的进程列表，并按父子关系显示 tree 结构",
+    "description": "ps -ef style process list with parent/child tree structure",
     "write_disk": False,
 }
 

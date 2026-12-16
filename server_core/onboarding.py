@@ -15,6 +15,7 @@ from .config_envelope import new_config_key, pack_config, packed_init, split_key
 from .config_runtime import RUNTIME_CONFIG_SOURCE
 from .crypto import open_seal, seal
 from .file_store import new_id, now_iso
+from .at_rest import write_encrypted_json
 from .onboarding_bootstrap import BOOTSTRAP_SOURCE
 from .onboarding_store import OnboardingStore
 from .onboarding_transports import get_onboarding_transport_source
@@ -34,6 +35,7 @@ class OnboardingManager:
         self.store = OnboardingStore(runtime.settings.data_dir)
         self.download_dir = runtime.settings.runtime_dir / "onboarding_downloads"
         self.download_dir.mkdir(parents=True, exist_ok=True)
+        self._registered_tokens: set[str] | None = None
 
     # ---------------- rules / verifier plugins ----------------
     def _onboarding_plugins(self):
@@ -243,13 +245,7 @@ class OnboardingManager:
         except OSError:
             pass
         path = self.download_dir / f"{token}.json"
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"record": record, "source": source}, ensure_ascii=False), encoding="utf-8")
-        try:
-            tmp.chmod(0o600)
-        except OSError:
-            pass
-        tmp.replace(path)
+        write_encrypted_json(path, self.runtime.settings.data_dir, {"record": record, "source": source})
 
     def _bootstrap_source(self, config: dict) -> str:
         root = Path(__file__).resolve().parent
@@ -274,15 +270,14 @@ class OnboardingManager:
             raise OnboardingError("onboarding listener is not listening")
         return listener
 
-    def _listener_base_url(self, listener: dict) -> str:
-        scheme = "https" if str(listener.get("protocol")).lower() == "https" else "http"
-        host = str(listener.get("public_host") or listener.get("host") or "127.0.0.1")
-        return f"{scheme}://{host}:{int(listener['port'])}"
-
     def _create_download(self, *, kind: str, stage2_listener_id: str, name: str,
                          max_instances: int, settings: dict, mode: str = "registration",
-                         ttl_seconds: int = 0) -> dict:
+                         ttl_seconds: int = 0, public_host: str = "") -> dict:
+        self.runtime.data_plane.ensure_ready()
         stage2 = self._listener(stage2_listener_id)
+        override_host = str(public_host or "").strip()
+        if override_host and not re.fullmatch(r"[A-Za-z0-9._:\[\]-]{1,253}", override_host):
+            raise OnboardingError("public_host must be an IP address or domain name")
         deployment_id = new_id("dep_")
         deployment_token = secrets.token_urlsafe(32)
         dh_private = secrets.randbelow(_DH_PRIME - 3) + 2
@@ -304,7 +299,6 @@ class OnboardingManager:
             "name": name,
             "created_at": now_iso(),
             "deployment_token_hash": hashlib.sha256(deployment_token.encode()).hexdigest(),
-            "one_time_id": one_time_id,
             "one_time_token_hash": hashlib.sha256(one_time_token.encode()).hexdigest() if one_time_token else "",
             "used_instances": 0,
             "max_instances": max(1, min(MAX_REGISTRATION_INSTANCES, int(max_instances if max_instances is not None else 3))),
@@ -312,7 +306,8 @@ class OnboardingManager:
             "revoked": False,
             "stage2_listener_id": stage2_listener_id,
             "stage2_protocol": stage2.get("protocol"),
-            "stage2_host": stage2.get("public_host") or stage2.get("host") or "127.0.0.1",
+            "stage2_host": override_host or stage2.get("public_host") or stage2.get("host") or "127.0.0.1",
+            "connect_host": override_host,
             "stage2_port": int(stage2["port"]),
             "dh_prime": str(_DH_PRIME),
             "dh_generator": _DH_GENERATOR,
@@ -326,12 +321,12 @@ class OnboardingManager:
             "key_id": one_time_id if mode in {"one_time", "fork"} else deployment_id,
             "beacon_id": one_time_id,
             "protocol": stage2.get("protocol"),
-            "host": stage2.get("public_host") or stage2.get("host") or "127.0.0.1",
+            "host": override_host or stage2.get("public_host") or stage2.get("host") or "127.0.0.1",
             "port": int(stage2["port"]),
             "dh_prime": str(_DH_PRIME),
             "dh_generator": _DH_GENERATOR,
             "dh_server_pub": str(dh_server_pub),
-            "dns_domain": str(stage2_options.get("dns_domain") or stage2.get("dns_domain") or ""),
+            "dns_domain": str((override_host if override_host and str(stage2.get("protocol")).lower() == "dns" and not re.fullmatch(r"[0-9.]+", override_host) else "") or stage2_options.get("dns_domain") or stage2.get("dns_domain") or ""),
             "dns_resolver": str(stage2_options.get("dns_resolver") or ""),
             "dns_resolver_port": int(stage2_options.get("dns_resolver_port") or 53),
         }
@@ -421,6 +416,7 @@ class OnboardingManager:
             max_instances=max_instances,
             settings=settings,
             ttl_seconds=int(args.get("ttl_seconds", 0) or 0),
+            public_host=str(args.get("public_host") or args.get("host") or ""),
         )
 
     def generate_one_time_payload(self, args: dict) -> dict:
@@ -439,6 +435,7 @@ class OnboardingManager:
             max_instances=1,
             settings=settings,
             ttl_seconds=int(args.get("ttl_seconds", 0) or 0),
+            public_host=str(args.get("public_host") or args.get("host") or ""),
         )
 
     # ---------------- crypto / registration ----------------
@@ -485,6 +482,7 @@ class OnboardingManager:
             fallback_after_seconds=float(settings.get("fallback_after_seconds", 300)),
             beacon_id=str(registration.get("beacon_id", "")),
             token=str(registration.get("instance_token", "")),
+            public_host_override=str(deployment.get("connect_host") or ""),
         )
         record = self.runtime.active_payloads.get(payload["token"], {})
         record["_onboarding_instance"] = True
@@ -702,6 +700,8 @@ class OnboardingManager:
                     deployment["revoked"] = True
                     deployment["used_at"] = now_iso()
         self.store.update(update)
+        if self._registered_tokens is not None:
+            self._registered_tokens.add(str(result.get("token") or ""))
 
     def cleanup_stale(self, max_age_seconds: int = 86400) -> int:
         cutoff = time.time() - max(60, int(max_age_seconds))
@@ -723,6 +723,7 @@ class OnboardingManager:
                     keep[registration_id] = item
             data["registrations"] = keep
         self.store.update(cleanup)
+        self._registered_tokens = None
         return removed
 
     def provision_fork(self, parent_payload: dict) -> dict:
@@ -749,9 +750,24 @@ class OnboardingManager:
         return result
 
 
+    def _registered_token_set(self) -> set[str]:
+        if self._registered_tokens is None:
+            data = self.store.load()
+            self._registered_tokens = {
+                str(item.get("instance_token"))
+                for item in (data.get("registrations") or {}).values()
+                if item.get("status") == "online" and item.get("instance_token")
+            }
+        return self._registered_tokens
+
     def is_registered_token(self, token: str) -> bool:
+        token = str(token)
+        if token in self._registered_token_set():
+            return True
+        # Do not cache misses: registrations can be completed by another path.
         data = self.store.load()
         for item in (data.get("registrations") or {}).values():
             if item.get("instance_token") == token and item.get("status") == "online":
+                self._registered_tokens.add(token)
                 return True
         return False

@@ -1,9 +1,9 @@
 PLUGIN = {
-    "name": "Linux 运行中任务",
+    "name": "Linux Running Tasks",
     "commands": ["ltasks"],
     "platform": "linux",
     "risk": "R1",
-    "description": "查看 Beacon 当前正在运行的任务",
+    "description": "List tasks currently running on the Beacon",
     "write_disk": False,
 }
 

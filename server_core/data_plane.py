@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -158,6 +159,9 @@ class DataPlaneManager:
 
     def _start_sync(self, host: str, port: int, public_host: str) -> dict:
         host, port = self._validate(host, port)
+        public_host = str(public_host or "").strip()
+        if public_host and not re.fullmatch(r"[A-Za-z0-9._:\[\]-]{1,253}", public_host):
+            raise DataPlaneError("public_host 必须是 IP 或域名")
         with self._lock:
             old_server = self._server
             old_thread = self._thread

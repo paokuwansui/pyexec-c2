@@ -6,11 +6,11 @@ import os
 from urllib.parse import urlsplit
 
 PLUGIN = {
-    "name": "Linux 文件收集",
+    "name": "Linux File Collect",
     "commands": ["ldownload"],
     "platform": "linux",
     "risk": "R2",
-    "description": "将目标文件通过 61325 随机路径流式上传到服务端文件管理",
+    "description": "Stream a target file to server file management through a random 61325 path",
     "write_disk": False,
 }
 

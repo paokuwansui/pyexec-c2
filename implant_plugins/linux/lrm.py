@@ -1,7 +1,7 @@
 import os
 import shutil
 
-PLUGIN = {"name": "Linux 删除文件或目录", "commands": ["lrm"], "platform": "linux", "risk": "R3", "description": "Python 删除文件/目录", "write_disk": True}
+PLUGIN = {"name": "Linux Remove File or Directory", "commands": ["lrm"], "platform": "linux", "risk": "R3", "description": "Python file/directory removal", "write_disk": True}
 
 
 def run(runtime, args):

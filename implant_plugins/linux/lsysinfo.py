@@ -6,11 +6,11 @@ import socket
 import sys
 
 PLUGIN = {
-    "name": "Linux sysinfo 系统信息",
+    "name": "Linux sysinfo",
     "commands": ["lsysinfo"],
     "platform": "linux",
     "risk": "R0",
-    "description": "Python 实现的 uname / 系统信息",
+    "description": "Python implementation of uname / system information",
     "write_disk": False,
 }
 
