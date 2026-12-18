@@ -7,7 +7,7 @@ import time
 import zlib
 
 PLUGIN = {
-    "name": "UDP Listener",
+    "name": "UDP 监听器",
     "protocol": "udp",
     "default_port": 9000,
     "supports_payload": True,

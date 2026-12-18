@@ -3,7 +3,7 @@ import os
 import sys
 
 PLUGIN = {
-    "name": "Linux Process Hide / Masquerade",
+    "name": "Linux 进程隐藏/伪装",
     "commands": ["lprocesshide"],
     "platform": "linux",
     "risk": "R2",

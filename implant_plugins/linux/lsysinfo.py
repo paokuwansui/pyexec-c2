@@ -6,7 +6,7 @@ import socket
 import sys
 
 PLUGIN = {
-    "name": "Linux sysinfo",
+    "name": "Linux 系统信息",
     "commands": ["lsysinfo"],
     "platform": "linux",
     "risk": "R0",

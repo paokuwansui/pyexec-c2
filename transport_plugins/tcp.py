@@ -3,7 +3,7 @@ import json
 import struct
 
 PLUGIN = {
-    "name": "TCP Listener",
+    "name": "TCP 监听器",
     "protocol": "tcp",
     "default_port": 9001,
     "supports_payload": True,

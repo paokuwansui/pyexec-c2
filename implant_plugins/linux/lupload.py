@@ -3,7 +3,7 @@ import os
 import urllib.request
 
 PLUGIN = {
-    "name": "Linux File Push",
+    "name": "Linux 文件下发",
     "commands": ["lupload"],
     "platform": "linux",
     "risk": "R2",

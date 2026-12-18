@@ -1,5 +1,5 @@
 PLUGIN = {
-    "name": "Linux Terminate Running Task",
+    "name": "Linux 终止运行任务",
     "commands": ["lkilltask"],
     "platform": "linux",
     "risk": "R2",

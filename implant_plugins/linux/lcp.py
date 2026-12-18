@@ -1,7 +1,7 @@
 import os
 import shutil
 
-PLUGIN = {"name": "Linux Copy File or Directory", "commands": ["lcp"], "platform": "linux", "risk": "R2", "description": "Python file/directory copy", "write_disk": True}
+PLUGIN = {"name": "Linux 复制文件或目录", "commands": ["lcp"], "platform": "linux", "risk": "R2", "description": "Python file/directory copy", "write_disk": True}
 
 
 def run(runtime, args):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import shutil
 import threading
 import time
@@ -142,6 +143,21 @@ class TaskEngine:
                 return prefixed
         return plugin
 
+    @staticmethod
+    def _ascii_plugin_delivery_source(source: str, fallback: str) -> str:
+        ascii_name = re.sub(r"[^A-Za-z0-9_.-]", "_", str(fallback or "plugin")) or "plugin"
+
+        def replace_name(match: re.Match) -> str:
+            value = match.group(2)
+            if value.isascii():
+                return match.group(0)
+            return f'{match.group(1)}{ascii_name}{match.group(3)}'
+
+        delivered = re.sub(r'("name"\s*:\s*")([^"\r\n]*)(")', replace_name, source)
+        if not delivered.isascii():
+            raise TaskError("plugin delivery source must be ASCII-only")
+        return delivered
+
     def pipeline_source_for_plugin(self, plugin: str) -> str:
         # Plugin names use Linux command names; nested module paths such as
         # common/mkdir are also accepted.
@@ -153,7 +169,8 @@ class TaskEngine:
                     rel = path.relative_to(root).as_posix()
                     stem = rel[:-3]
                     if candidate in {stem, path.stem, path.name}:
-                        return path.read_text(encoding="utf-8")
+                        source = path.read_text(encoding="utf-8")
+                        return self._ascii_plugin_delivery_source(source, path.stem)
         raise TaskError(f"implant plugin not found: {plugin}")
 
     def create_script_task(self, beacon_id: str, source: str, args: dict | None = None) -> dict:

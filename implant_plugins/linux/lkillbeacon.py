@@ -1,5 +1,5 @@
 PLUGIN = {
-    "name": "Linux Terminate Beacon",
+    "name": "Linux 终止 Beacon",
     "commands": ["lkillbeacon"],
     "platform": "linux",
     "risk": "R3",

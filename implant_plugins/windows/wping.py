@@ -2,7 +2,7 @@ import socket
 import time
 
 PLUGIN = {
-    "name": "Windows Host Probe",
+    "name": "Windows 主机存活探测",
     "commands": ["wping"],
     "platform": "windows",
     "risk": "R1",

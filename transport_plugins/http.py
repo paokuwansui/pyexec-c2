@@ -3,7 +3,7 @@ import json
 import urllib.parse
 
 PLUGIN = {
-    "name": "HTTP Listener",
+    "name": "HTTP 监听器",
     "protocol": "http",
     "default_port": 9002,
     "supports_payload": True,

@@ -1,5 +1,5 @@
 PLUGIN = {
-    "name": "Onboarding Check - Uptime",
+    "name": "上线校验 运行时长",
     "kind": "server",
     "onboarding": True,
     "description": "Payload returns system uptime; server applies allow/deny regex or threshold",

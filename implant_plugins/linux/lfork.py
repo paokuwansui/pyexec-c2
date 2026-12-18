@@ -1,5 +1,5 @@
 PLUGIN = {
-    "name": "Linux Standalone Fork",
+    "name": "Linux 独立 Fork",
     "commands": ["lfork"],
     "platform": "linux",
     "risk": "R2",

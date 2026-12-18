@@ -1,7 +1,7 @@
 import json
 import os
 
-PLUGIN = {"name": "Linux Environment Variables", "commands": ["lenv"], "platform": "linux", "risk": "R1", "description": "Python implementation of env", "write_disk": False}
+PLUGIN = {"name": "Linux 环境变量", "commands": ["lenv"], "platform": "linux", "risk": "R1", "description": "Python implementation of env", "write_disk": False}
 
 
 def run(runtime, args):

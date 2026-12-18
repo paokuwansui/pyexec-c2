@@ -1,5 +1,5 @@
 PLUGIN = {
-    "name": "Linux Protocol Upgrade",
+    "name": "Linux 协议升级",
     "commands": ["lupgrade"],
     "platform": "linux",
     "risk": "R2",

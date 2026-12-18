@@ -3,7 +3,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 PLUGIN = {
-    "name": "Linux Port Scan",
+    "name": "Linux 端口扫描",
     "commands": ["lnmap"],
     "platform": "linux",
     "risk": "R2",

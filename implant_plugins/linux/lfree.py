@@ -1,4 +1,4 @@
-PLUGIN = {"name": "Linux Memory Info", "commands": ["lfree"], "platform": "linux", "risk": "R0", "description": "Python read /proc/meminfo", "write_disk": False}
+PLUGIN = {"name": "Linux 内存信息", "commands": ["lfree"], "platform": "linux", "risk": "R0", "description": "Python read /proc/meminfo", "write_disk": False}
 
 
 def run(runtime, args):

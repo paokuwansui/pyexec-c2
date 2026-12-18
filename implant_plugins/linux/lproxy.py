@@ -4,7 +4,7 @@ import threading
 import time
 
 PLUGIN = {
-    "name": "Linux Reverse Proxy Session",
+    "name": "Linux 反向代理会话",
     "commands": ["lproxy"],
     "platform": "linux",
     "risk": "R3",

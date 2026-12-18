@@ -10,8 +10,10 @@ import urllib.parse
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .runtime import ServerRuntime
 
@@ -49,6 +51,7 @@ def create_app(runtime: ServerRuntime) -> FastAPI:
         await runtime.listeners.stop_all()
 
     app = FastAPI(title="PyExec2 Rebuild", docs_url=None, redoc_url=None, lifespan=lifespan, openapi_url=None)
+    app.router.redirect_slashes = False
     app.state.runtime = runtime
 
     @app.middleware("http")
@@ -64,21 +67,68 @@ def create_app(runtime: ServerRuntime) -> FastAPI:
                 return Response(status_code=400, content=b"")
         return await call_next(request)
 
-    @app.exception_handler(HTTPException)
-    async def http_exception_handler(request: Request, exc: HTTPException):
-        if exc.status_code == 401:
-            return Response(status_code=401, content=b"", headers={"WWW-Authenticate": "Bearer"})
-        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+    @app.exception_handler(StarletteHTTPException)
+    async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+        status = int(exc.status_code or 500)
+        headers = {"Content-Length": "0"}
+        if status == 401:
+            headers["WWW-Authenticate"] = "Bearer"
+        elif exc.headers:
+            for key, value in exc.headers.items():
+                headers[str(key)] = str(value)
+        return Response(status_code=status, content=b"", headers=headers)
 
-    def require_token(request: Request) -> str:
-        token = _extract_token(request)
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(request: Request, exc: RequestValidationError):
+        return Response(status_code=400, content=b"", headers={"Content-Length": "0"})
+
+    def is_protected_control_path(path: str) -> bool:
+        normalized = str(path or "").rstrip("/") or "/"
+        if normalized == "/api/implant/poll":
+            return False
+        return normalized in {"/", "/health", "/api"} or normalized.startswith("/api/")
+
+    def token_role(raw_token: str) -> str:
+        token = str(raw_token or "")
         if token and hmac.compare_digest(token, runtime.settings.token):
             return "human"
         if token and runtime.settings.ai_token and hmac.compare_digest(token, runtime.settings.ai_token):
             return "ai"
         if token and runtime.settings.ai_approval_token and hmac.compare_digest(token, runtime.settings.ai_approval_token):
             return "ai_approval"
+        return ""
+
+    def require_token(request: Request) -> str:
+        role = token_role(_extract_token(request))
+        if role:
+            return role
         raise HTTPException(status_code=401, detail=None, headers={"WWW-Authenticate": "Bearer"})
+
+    @app.middleware("http")
+    async def control_auth_guard(request: Request, call_next):
+        path = request.scope.get("path", "")
+        normalized = path.rstrip("/") or "/"
+        if normalized == "/api/implant/poll":
+            if request.method.upper() != "POST":
+                return Response(
+                    status_code=405,
+                    content=b"",
+                    headers={"Allow": "POST", "Content-Length": "0"},
+                )
+            return await call_next(request)
+        if is_protected_control_path(path) and not token_role(_extract_token(request)):
+            return Response(
+                status_code=401,
+                content=b"",
+                headers={"WWW-Authenticate": "Bearer", "Content-Length": "0"},
+            )
+        if normalized == "/api/action" and request.method.upper() != "POST":
+            return Response(
+                status_code=405,
+                content=b"",
+                headers={"Allow": "POST", "Content-Length": "0"},
+            )
+        return await call_next(request)
 
     @app.get("/health")
     def health(role: str = Depends(require_token)):
@@ -256,9 +306,22 @@ def create_app(runtime: ServerRuntime) -> FastAPI:
 
     @app.middleware("http")
     async def deny_head(request: Request, call_next):
-        # HEAD must not expose route/method metadata or a body.
+        # Unauthenticated HEAD to protected endpoints returns empty 401.
+        # Authenticated HEAD returns empty 405 without route/method metadata.
         if request.method.upper() == "HEAD":
-            return Response(status_code=401, headers={"Content-Length": "0"})
+            path = request.scope.get("path", "")
+            normalized = path.rstrip("/") or "/"
+            if normalized == "/api/implant/poll":
+                return Response(status_code=405, content=b"", headers={"Allow": "POST", "Content-Length": "0"})
+            if is_protected_control_path(path):
+                if not token_role(_extract_token(request)):
+                    return Response(
+                        status_code=401,
+                        content=b"",
+                        headers={"WWW-Authenticate": "Bearer", "Content-Length": "0"},
+                    )
+                return Response(status_code=405, content=b"", headers={"Allow": "GET, POST", "Content-Length": "0"})
+            return await call_next(request)
         return await call_next(request)
 
     return app

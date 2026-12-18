@@ -62,6 +62,7 @@ READ_ONLY_ACTIONS = {
     "file.ticket.list",
     "file.settings.get",
     "data_plane.get",
+    "data_plane.access_logs",
     "group.list",
     "auto.global.get",
     "payload.list",
@@ -640,7 +641,7 @@ class ServerRuntime:
                 "group.batch_dispatch", "group.create", "group.delete", "group.list", "group.update",
                 "payload.generate", "payload.generate_registration", "payload.generate_onetime", "payload.list", "payload.show", "payload.revoke", "payload.rotate", "payload.ttl", "plugin.create", "plugin.delete", "plugin.list", "plugin.reload",
                 "plugin.save", "plugin.show", "protocol.upgrade", "proxy.info", "proxy.start", "proxy.stop",
-                "file.artifact.delete", "file.artifact.list", "file.artifact.show", "file.collect", "file.push", "file.settings.get", "file.settings.set", "file.ticket.create", "file.ticket.delete", "file.ticket.delete_invalid", "file.ticket.list", "file.ticket.update", "file.upload_chunk", "data_plane.get", "data_plane.apply", "data_plane.start", "data_plane.stop", "onboard.rules.add", "onboard.rules.delete", "onboard.rules.list", "onboard.rules.update", "onboard.registrations.list", "payload.obfuscate", "result.get", "script.run", "server.capabilities", "maintenance.cleanup", "maintenance.logs.cleanup", "server.config.get", "server.config.set",
+                "file.artifact.delete", "file.artifact.list", "file.artifact.show", "file.collect", "file.push", "file.settings.get", "file.settings.set", "file.ticket.create", "file.ticket.delete", "file.ticket.delete_invalid", "file.ticket.list", "file.ticket.update", "file.upload_chunk", "file.memexec", "data_plane.get", "data_plane.access_logs", "data_plane.access_logs.clear", "data_plane.apply", "data_plane.start", "data_plane.stop", "onboard.rules.add", "onboard.rules.delete", "onboard.rules.list", "onboard.rules.update", "onboard.registrations.list", "payload.obfuscate", "result.get", "script.run", "server.capabilities", "maintenance.cleanup", "maintenance.logs.cleanup", "server.config.get", "server.config.set",
                 "server.report", "server.status", "task.cancel", "task.create", "task.list", "task.show", "tls.self_signed",
             ])
             return {
@@ -667,6 +668,18 @@ class ServerRuntime:
             return handler(self, args)
         if action == "data_plane.get":
             return self.data_plane.get()
+        if action == "data_plane.access_logs":
+            from .access_log import AccessLog, redact_access_log_entry
+            limit = max(1, min(1000, int(args.get("limit", 200) or 200)))
+            entries = AccessLog(self.settings.runtime_dir / "data_plane" / "access_log.jsonl").read(limit=limit)
+            if actor != "human":
+                entries = [redact_access_log_entry(entry) for entry in entries]
+            return entries
+        if action == "data_plane.access_logs.clear":
+            from .access_log import AccessLog
+            removed = AccessLog(self.settings.runtime_dir / "data_plane" / "access_log.jsonl").clear()
+            self.store.event("data_plane.access_logs.cleared", {"removed": removed}, actor=actor)
+            return {"cleared": True, "removed": removed}
         if action == "data_plane.apply":
             return await self.data_plane.apply(
                 enabled=bool(args.get("enabled", True)),
@@ -752,6 +765,9 @@ class ServerRuntime:
         if action == "file.push":
             self.data_plane.ensure_ready()
             return self.file_manager.push(args)
+        if action == "file.memexec":
+            self.data_plane.ensure_ready()
+            return self.file_manager.memexec(args)
         if action in {"payload.list", "payload.show"}:
             from .payload_builder import PayloadBuilder
             def public_payload(record: dict) -> dict:

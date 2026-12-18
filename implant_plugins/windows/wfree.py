@@ -1,7 +1,7 @@
 import ctypes
 from ctypes import wintypes
 
-PLUGIN = {"name": "Windows free Memory Info", "commands": ["wfree"], "platform": "windows", "risk": "R0", "description": "Python WinAPI memory information", "write_disk": False}
+PLUGIN = {"name": "Windows 内存信息", "commands": ["wfree"], "platform": "windows", "risk": "R0", "description": "Python WinAPI memory information", "write_disk": False}
 
 
 class MEMORYSTATUSEX(ctypes.Structure):

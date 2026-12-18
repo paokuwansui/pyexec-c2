@@ -2,7 +2,7 @@ import ctypes
 from ctypes import wintypes
 
 PLUGIN = {
-    "name": "Windows Process List",
+    "name": "Windows 进程列表",
     "commands": ["wps"],
     "platform": "windows",
     "risk": "R0",
@@ -30,7 +30,7 @@ def run(runtime, args):
             buf = ctypes.create_unicode_buffer(260)
             size = wintypes.DWORD(260)
             if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
-                name = buf.value.rsplit("\\", 1)[-1]
+                name = buf.value.replace("/", "\\").rsplit("\\", 1)[-1]
             kernel32.CloseHandle(handle)
         rows.append({"pid": int(pid), "name": name})
     rows.sort(key=lambda row: row["pid"])

@@ -6,7 +6,7 @@ import stat
 import time
 
 PLUGIN = {
-    "name": "Linux List Directory",
+    "name": "Linux 列目录",
     "commands": ["lls"],
     "platform": "linux",
     "risk": "R0",
@@ -55,8 +55,8 @@ def run(runtime, args):
             kind = "d" if item.get("kind") == "dir" else "-"
             mode = str(item.get("mode", "----------"))
             mode = (kind + mode[1:]) if len(mode) >= 10 else kind + "---------"
-            owner = str(item.get('owner', item.get('uid', '—')))
-            group = str(item.get('group', item.get('gid', '—')))
+            owner = str(item.get('owner', item.get('uid', '-')))
+            group = str(item.get('group', item.get('gid', '-')))
             lines.append(f"{mode} {owner}:{group} {int(item.get('size', 0)):>10} {item.get('mtime', '')} {item.get('name', '')}")
     runtime.emit("\n".join(lines))
     return {"path": path, "entries": items}

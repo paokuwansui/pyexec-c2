@@ -21,6 +21,23 @@ def load_config(path: str) -> dict:
     return {}
 
 
+def resolve_config_token(config_path: str, cfg: dict, explicit_token: str = "", token_file: str = "") -> str:
+    if explicit_token:
+        return explicit_token
+    candidate_file = token_file or str(cfg.get("token_file") or "")
+    if candidate_file:
+        path = Path(candidate_file)
+        if not path.is_absolute():
+            path = (Path(config_path).resolve().parent / path).resolve()
+        try:
+            value = path.read_text(encoding="utf-8").strip()
+            if value:
+                return value
+        except OSError:
+            pass
+    return str(cfg.get("token") or "")
+
+
 def request(server: str, token: str, action: str, args: dict, timeout: float, note: str = "") -> dict:
     payload = json.dumps({"action": action, "args": args, "note": note}, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
@@ -43,6 +60,7 @@ def main() -> int:
     parser.add_argument("--config", default=str(Path(__file__).with_name("config.json")))
     parser.add_argument("--server", default=os.environ.get("PYEXEC2_SERVER", ""))
     parser.add_argument("--token", default=os.environ.get("PYEXEC2_TOKEN", ""))
+    parser.add_argument("--token-file", default=os.environ.get("PYEXEC2_TOKEN_FILE", ""), help="read the current access token from a file (for example ../../data/ai_token.txt)")
     parser.add_argument("--approval-token", default=os.environ.get("PYEXEC2_AI_APPROVAL_TOKEN", ""), help="AI approval token used for approval decisions")
     parser.add_argument("--action", default="")
     parser.add_argument("--args", default="{}", help="JSON object")
@@ -61,7 +79,7 @@ def main() -> int:
     ns = parser.parse_args()
     cfg = load_config(ns.config)
     server = ns.server or cfg.get("server", "http://127.0.0.1:61324")
-    token = ns.token or cfg.get("token", "")
+    token = resolve_config_token(ns.config, cfg, ns.token, ns.token_file)
     if not token:
         print(json.dumps({"status": "error", "error": "token missing"}, ensure_ascii=False))
         return 2

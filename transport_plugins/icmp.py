@@ -1,5 +1,5 @@
 PLUGIN = {
-    "name": "ICMP Listener",
+    "name": "ICMP 监听器",
     "protocol": "icmp",
     "default_port": 0,
     "supports_payload": False,

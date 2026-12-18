@@ -89,39 +89,30 @@ def load_settings(workdir: Path | None = None, host: str | None = None, port: in
             pass
     for secure_root in (data_dir, runtime_dir, logs_dir):
         _secure_tree(secure_root)
+    def write_secret(path: Path, value: str) -> None:
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(value + "\n", encoding="utf-8")
+        try:
+            tmp.chmod(0o600)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+
     token_file = data_dir / "server_token.txt"
-    token = os.environ.get("PYEXEC2_TOKEN", "").strip()
-    if not token and token_file.exists():
-        token = token_file.read_text(encoding="utf-8").strip()
-    if not token:
-        token = secrets.token_urlsafe(32)
-        token_file.write_text(token + "\n", encoding="utf-8")
-        try:
-            token_file.chmod(0o600)
-        except OSError:
-            pass
     ai_token_file = data_dir / "ai_token.txt"
-    ai_token = os.environ.get("PYEXEC2_AI_TOKEN", "").strip()
-    if not ai_token and ai_token_file.exists():
-        ai_token = ai_token_file.read_text(encoding="utf-8").strip()
-    if not ai_token:
-        ai_token = secrets.token_urlsafe(32)
-        ai_token_file.write_text(ai_token + "\n", encoding="utf-8")
-        try:
-            ai_token_file.chmod(0o600)
-        except OSError:
-            pass
     ai_approval_token_file = data_dir / "ai_approval_token.txt"
-    ai_approval_token = os.environ.get("PYEXEC2_AI_APPROVAL_TOKEN", "").strip()
-    if not ai_approval_token and ai_approval_token_file.exists():
-        ai_approval_token = ai_approval_token_file.read_text(encoding="utf-8").strip()
-    if not ai_approval_token:
-        ai_approval_token = secrets.token_urlsafe(32)
-        ai_approval_token_file.write_text(ai_approval_token + "\n", encoding="utf-8")
-        try:
-            ai_approval_token_file.chmod(0o600)
-        except OSError:
-            pass
+    # Access tokens are generated fresh on every server startup. Existing
+    # token files are overwritten and old tokens become invalid immediately.
+    token = secrets.token_urlsafe(32)
+    ai_token = secrets.token_urlsafe(32)
+    ai_approval_token = secrets.token_urlsafe(32)
+    write_secret(token_file, token)
+    write_secret(ai_token_file, ai_token)
+    write_secret(ai_approval_token_file, ai_approval_token)
     if len({token, ai_token, ai_approval_token}) != 3:
         raise RuntimeError("Human/AI Worker/AI Approval tokens must be non-empty and distinct")
     server_config = config_dir / "server.json"

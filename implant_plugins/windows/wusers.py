@@ -1,7 +1,7 @@
 import getpass
 import os
 
-PLUGIN = {"name": "Windows User Context", "commands": ["wusers"], "platform": "windows", "risk": "R1", "description": "Windows User and Domain Context (no external commands)", "write_disk": False}
+PLUGIN = {"name": "Windows 用户上下文", "commands": ["wusers"], "platform": "windows", "risk": "R1", "description": "Windows User and Domain Context (no external commands)", "write_disk": False}
 
 
 def run(runtime, args):

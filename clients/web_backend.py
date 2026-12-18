@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import asyncio
 import hmac
 import http.client
@@ -23,8 +24,10 @@ from pathlib import Path
 import uvicorn
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "web" / "dist"
@@ -38,6 +41,8 @@ AI_MEMORY_PATH = AI_AGENT_DIR / "memory.json"
 WEB_GATE_TOKEN_PATH = LOCAL_DATA / "web_gate_token.txt"
 NOTEBOOK_DIR = LOCAL_DATA / "notebooks"
 NOTEBOOKS_PATH = NOTEBOOK_DIR / "notebooks.json"
+DRAWINGS_DIR = LOCAL_DATA / "drawings"
+DRAWINGS_PATH = DRAWINGS_DIR / "drawings.json"
 DEFAULT_REDTEAM_NOTES_DIR = ROOT / "default_redteam_notes"
 DEFAULT_REDTEAM_MANIFEST = DEFAULT_REDTEAM_NOTES_DIR / "manifest.json"
 DEFAULT_REDTEAM_MARKER = NOTEBOOK_DIR / ".default_redteam_seeded_v1"
@@ -45,23 +50,21 @@ DEFAULT_REDTEAM_SEED_VERSION = 2
 
 
 def load_web_gate_token() -> str:
-    token = os.environ.get("PYEXEC2_WEB_GATE_TOKEN", "").strip()
-    if token:
-        return token
-    try:
-        if WEB_GATE_TOKEN_PATH.exists():
-            token = WEB_GATE_TOKEN_PATH.read_text(encoding="utf-8").strip()
-            if token:
-                return token
-    except OSError:
-        pass
+    # Generate a fresh path token on every Web client startup. Nonces from
+    # previous runs are intentionally not reused.
     token = secrets.token_urlsafe(24)
     WEB_GATE_TOKEN_PATH.parent.mkdir(parents=True, exist_ok=True)
     try:
         WEB_GATE_TOKEN_PATH.parent.chmod(0o700)
     except OSError:
         pass
-    WEB_GATE_TOKEN_PATH.write_text(token + "\n", encoding="utf-8")
+    tmp = WEB_GATE_TOKEN_PATH.with_suffix(WEB_GATE_TOKEN_PATH.suffix + ".tmp")
+    tmp.write_text(token + "\n", encoding="utf-8")
+    try:
+        tmp.chmod(0o600)
+    except OSError:
+        pass
+    os.replace(tmp, WEB_GATE_TOKEN_PATH)
     try:
         WEB_GATE_TOKEN_PATH.chmod(0o600)
     except OSError:
@@ -107,6 +110,22 @@ def load_config(args) -> tuple[str, str]:
 
 def create_local_app(server: str, token: str, config_path: str = "config.json", web_gate_token: str = "") -> FastAPI:
     app = FastAPI(docs_url=None, openapi_url=None, redoc_url=None)
+    app.router.redirect_slashes = False
+
+    @app.exception_handler(StarletteHTTPException)
+    async def local_http_exception_handler(request: Request, exc: StarletteHTTPException):
+        status = int(exc.status_code or 500)
+        headers = {"Content-Length": "0"}
+        if status == 401:
+            headers["WWW-Authenticate"] = "Bearer"
+        elif exc.headers:
+            for key, value in exc.headers.items():
+                headers[str(key)] = str(value)
+        return Response(status_code=status, content=b"", headers=headers)
+
+    @app.exception_handler(RequestValidationError)
+    async def local_validation_exception_handler(request: Request, exc: RequestValidationError):
+        return Response(status_code=400, content=b"", headers={"Content-Length": "0"})
 
     @app.middleware("http")
     async def web_gate(request: Request, call_next):
@@ -983,21 +1002,8 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
                     break
         return StreamingResponse(generator(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"})
 
-    @app.post("/api/ai-agent/chat")
-    async def ai_agent_chat(request: Request):
-        require_local_auth(request)
-        body = await request.json()
-        incoming = body.get("messages") or []
-        if not isinstance(incoming, list) or not incoming:
-            return JSONResponse({"ok": False, "error": "messages are required"}, status_code=400)
-        config = load_ai_config()
-        if not config.get("base_url") or not config.get("api_key"):
-            return JSONResponse({"ok": False, "error": "AI base URL and API key are required"}, status_code=400)
-        memory = load_ai_memory()
-        memory_text = ai_memory_text(memory)
-        skill_notes = [item for item in load_notebooks() if item.get("category") == "redteam" and item.get("ai_skill")]
-        skill_text = "\n\n".join(f"## {item.get('title') or '未命名红队笔记'}\n{str(item.get('content') or '')[:4000]}" for item in skill_notes) if skill_notes else "(empty)"
-        system = (
+    def build_ai_agent_system(config: dict, memory_text: str, skill_text: str) -> str:
+        return (
             f"{config.get('role_prompt', '')}\n\n"
             "You are the PyExec2 built-in C2 agent. Use the c2_action tool to operate the server. "
             "You act as the AI worker role. Server approval policy applies to your C2 actions; "
@@ -1012,23 +1018,50 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
             "When you need a durable fact, call remember. Do not store every message. "
             "There is no fixed tool-call limit: keep using tools until the task is complete, then stop and summarize. "
             "Avoid repeating identical tool calls unnecessarily.\n\n"
-            "Common C2 actions: server.status, server.capabilities, beacon.list, beacon.show, task.list, task.show, "
-            "task.create, script.run, task.cancel, file.list, file.read, file.write, file.upload_chunk, "
-            "listener.list, listener.create, payload.generate, payload.generate_registration, payload.generate_onetime, plugin.list, group.list, group.create, "
+            "Common C2 actions: server.status, server.capabilities, server.config.get, server.config.set, server.report, audit.tail, "
+            "beacon.list, beacon.show, beacon.note, beacon.stash, beacon.settings, beacon.stop_queue, beacon.order.set, "
+            "task.list, task.show, result.get, task.create, script.run, task.cancel, "
+            "listener.list, listener.protocols, listener.show, listener.create, listener.start, listener.restart, listener.stop, listener.remove, listener.delete, "
+            "plugin.list, plugin.show, plugin.create, plugin.save, plugin.delete, plugin.reload, "
+            "payload.list, payload.show, payload.generate, payload.generate_registration, payload.generate_onetime, payload.revoke, payload.rotate, payload.ttl, payload.obfuscate, "
+            "group.list, group.create, group.update, group.delete, group.batch_dispatch, auto.global.get, auto.global.set, "
             "onboard.rules.list, onboard.rules.add, onboard.rules.update, onboard.rules.delete, onboard.registrations.list, "
-            "file.artifact.list, file.artifact.show, file.artifact.delete, file.ticket.list, file.ticket.create, file.ticket.update, file.ticket.delete, file.ticket.delete_invalid, "
-            "file.settings.get, file.settings.set, file.collect, file.push, data_plane.get, data_plane.start, data_plane.stop, "
-            "group.batch_dispatch, auto.global.get, auto.global.set, approval.pending, approval.show, "
-            "approval.approve, approval.reject, approval.approve_all, approval.reject_all. "
-            "Data plane: /p payload download, /u file upload and /d file download share one managed listener. Call data_plane.get before payload generation or file.collect/file.push; if it is not listening, report that and do not create the task. file.artifact.list/show reads server artifacts and storage_folder/storage_filename; file.collect makes the target Beacon upload a local path to the server; file.push makes the target Beacon download a server artifact to a target path. "
-            "Ticket max_uses=1 is one-time, max_uses>1 allows that many successful upload/download operations, and max_uses=0 is unlimited uses independently of expiry. ttl_seconds=0 (expires_at=0) means unlimited validity. used_count increments only after a successful transfer; exhausted/expired tickets are invalid. "
-            "Upload tickets expose only PUT /u/<ticket>/ with X-File-Name; download tickets expose GET /d/<ticket>/<storage_folder>/<storage_filename> and do not bind an artifact. "
-            "Never place file bytes or large Base64 blobs in the model context; use file.collect/file.push and report task/artifact metadata.\n"
+            "file.artifact.list, file.artifact.show, file.artifact.delete, file.settings.get, file.settings.set, "
+            "file.ticket.list, file.ticket.create, file.ticket.update, file.ticket.delete, file.ticket.delete_invalid, "
+            "file.list, file.read, file.write, file.upload, file.upload_chunk, file.download, file.collect, file.push, file.memexec, "
+            "data_plane.get, data_plane.start, data_plane.stop, data_plane.apply, data_plane.access_logs, data_plane.access_logs.clear, "
+            "proxy.info, proxy.start, proxy.stop, protocol.upgrade, maintenance.cleanup, maintenance.logs.cleanup, tls.self_signed, "
+            "approval.list, approval.pending, approval.show, approval.approve, approval.reject, approval.approve_all, approval.reject_all. "
+            "Plugin entries from plugin.list have name (English API/plugin ID) and display_name (Chinese UI label). Always pass name, never display_name, in task.create and onboarding rule plugin fields. "
+            "Data plane: /p payload download, /u file upload and /d file download share one managed listener. Call data_plane.get before payload generation, file.collect, file.push, or file.memexec; if it is not listening, report that and do not create the task. "
+            "data_plane.access_logs reads recent GET/POST/PUT access records (limit 1..1000); non-human readers receive redacted entries. data_plane.access_logs.clear is irreversible and must only be called when the operator explicitly requests clearing logs. "
+            "file.artifact.list/show reads server artifacts and storage_folder/storage_filename; file.collect makes the target Beacon upload a local path to the server; file.push makes the target Beacon download a server artifact to a target path. "
+            "file.memexec executes a server artifact in memory on the Beacon: it optionally zlib-compresses the artifact, creates an ephemeral download artifact plus one-time ticket, and dispatches the memexec plugin; Linux uses os.memfd_create and /proc/self/fd, Windows uses in-process reflective PE loading, no target disk write. Temporary delivery artifacts are removed automatically. Result data includes memory_only, loader, exit_code and sha256. "
+            "Ticket max_uses=1 is one-time, max_uses>1 allows that many successful transfers, and max_uses=0 is unlimited uses independently of expiry. ttl_seconds=0 (expires_at=0) means unlimited validity. Upload tickets expose only PUT /u/<ticket>/ with X-File-Name; download tickets expose GET /d/<ticket>/<storage_folder>/<storage_filename> and do not bind an artifact. "
+            "Never place file bytes or large Base64 blobs in the model context; use file actions and report task/artifact metadata.\n"
             "For registration payloads, max_instances must be a positive integer from 1 to 4294967295. There is no unlimited registration mode.\n"
-            "For Python execution prefer script.run with source.\n\n"
+            "For Python execution prefer script.run with source.\n"
+            "Implant commands also include portfwd (port forward to IP/domain/URL) and memexec (in-memory executable execution); use base command names and the server resolves Linux l/w prefixes automatically.\n"
+            "Local Web features (notebooks, flowchart/topology drawing, access log UI, browser uploads) are not control-plane C2 actions. Red-team notebooks marked as AI Skill are injected into this system prompt as operator playbooks.\n\n"
             "Durable memory (separate from chat compression, do not rewrite or summarize it):\n" + memory_text +
             "\n\nRed-team skill notebooks authored by the operator (use as playbooks/skills when relevant):\n" + skill_text
         )
+
+    @app.post("/api/ai-agent/chat")
+    async def ai_agent_chat(request: Request):
+        require_local_auth(request)
+        body = await request.json()
+        incoming = body.get("messages") or []
+        if not isinstance(incoming, list) or not incoming:
+            return JSONResponse({"ok": False, "error": "messages are required"}, status_code=400)
+        config = load_ai_config()
+        if not config.get("base_url") or not config.get("api_key"):
+            return JSONResponse({"ok": False, "error": "AI base URL and API key are required"}, status_code=400)
+        memory = load_ai_memory()
+        memory_text = ai_memory_text(memory)
+        skill_notes = [item for item in load_notebooks() if item.get("category") == "redteam" and item.get("ai_skill")]
+        skill_text = "\n\n".join(f"## {item.get('title') or '未命名红队笔记'}\n{str(item.get('content') or '')[:4000]}" for item in skill_notes) if skill_notes else "(empty)"
+        system = build_ai_agent_system(config, memory_text, skill_text)
         messages = [{"role": "system", "content": system}]
         for message in incoming[-24:]:
             if message.get("role") in {"user", "assistant"} and message.get("content"):
@@ -1069,38 +1102,7 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
         memory_text = ai_memory_text(memory)
         skill_notes = [item for item in load_notebooks() if item.get("category") == "redteam" and item.get("ai_skill")]
         skill_text = "\n\n".join(f"## {item.get('title') or '未命名红队笔记'}\n{str(item.get('content') or '')[:4000]}" for item in skill_notes) if skill_notes else "(empty)"
-        system = (
-            f"{config.get('role_prompt', '')}\n\n"
-            "You are the PyExec2 built-in C2 agent. Use the c2_action tool to operate the server. "
-            "You act as the AI worker role. Server approval policy applies to your C2 actions; "
-            "you cannot approve or reject your own operations. When a write action requires approval, "
-            "the runtime pauses the tool and waits for a human automatically. Continue only after the "
-            "approval result is returned; do not retry the same write action while it is pending. "
-            "If the human rejects an action, read the rejection suggestion as high-priority operator "
-            "guidance, revise your plan, and issue a new tool request that addresses it. Never retry the "
-            "same rejected action unchanged. "
-            "Use read-only actions first when uncertain. Never invent tool results. "
-            "Every c2_action call must include the note field. The note must be concise and explicitly state what the operation does and why; it is shown to the human approver and is never sent to the implant.\n"
-            "When you need a durable fact, call remember. Do not store every message. "
-            "There is no fixed tool-call limit: keep using tools until the task is complete, then stop and summarize. "
-            "Avoid repeating identical tool calls unnecessarily.\n\n"
-            "Common C2 actions: server.status, server.capabilities, beacon.list, beacon.show, task.list, task.show, "
-            "task.create, script.run, task.cancel, file.list, file.read, file.write, file.upload_chunk, "
-            "listener.list, listener.create, payload.generate, payload.generate_registration, payload.generate_onetime, plugin.list, group.list, group.create, "
-            "onboard.rules.list, onboard.rules.add, onboard.rules.update, onboard.rules.delete, onboard.registrations.list, "
-            "file.artifact.list, file.artifact.show, file.artifact.delete, file.ticket.list, file.ticket.create, file.ticket.update, file.ticket.delete, file.ticket.delete_invalid, "
-            "file.settings.get, file.settings.set, file.collect, file.push, data_plane.get, data_plane.start, data_plane.stop, "
-            "group.batch_dispatch, auto.global.get, auto.global.set, approval.pending, approval.show, "
-            "approval.approve, approval.reject, approval.approve_all, approval.reject_all. "
-            "Data plane: /p payload download, /u file upload and /d file download share one managed listener. Call data_plane.get before payload generation or file.collect/file.push; if it is not listening, report that and do not create the task. file.artifact.list/show reads server artifacts and storage_folder/storage_filename; file.collect makes the target Beacon upload a local path to the server; file.push makes the target Beacon download a server artifact to a target path. "
-            "Ticket max_uses=1 is one-time, max_uses>1 allows that many successful upload/download operations, and max_uses=0 is unlimited uses independently of expiry. ttl_seconds=0 (expires_at=0) means unlimited validity. used_count increments only after a successful transfer; exhausted/expired tickets are invalid. "
-            "Upload tickets expose only PUT /u/<ticket>/ with X-File-Name; download tickets expose GET /d/<ticket>/<storage_folder>/<storage_filename> and do not bind an artifact. "
-            "Never place file bytes or large Base64 blobs in the model context; use file.collect/file.push and report task/artifact metadata.\n"
-            "For registration payloads, max_instances must be a positive integer from 1 to 4294967295. There is no unlimited registration mode.\n"
-            "For Python execution prefer script.run with source.\n\n"
-            "Durable memory (separate from chat compression, do not rewrite or summarize it):\n" + memory_text +
-            "\n\nRed-team skill notebooks authored by the operator (use as playbooks/skills when relevant):\n" + skill_text
-        )
+        system = build_ai_agent_system(config, memory_text, skill_text)
         messages = [{"role": "system", "content": system}]
         for message in incoming[-24:]:
             if message.get("role") in {"user", "assistant"} and message.get("content"):
@@ -1185,6 +1187,77 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
             NOTEBOOKS_PATH.chmod(0o600)
         except OSError:
             pass
+
+    def load_drawings() -> list[dict]:
+        if DRAWINGS_PATH.exists():
+            try:
+                data = json.loads(DRAWINGS_PATH.read_text(encoding="utf-8"))
+                return list(data.get("items") or [])
+            except Exception:
+                pass
+        return []
+
+    def save_drawings(items: list[dict]) -> None:
+        DRAWINGS_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            DRAWINGS_DIR.chmod(0o700)
+        except OSError:
+            pass
+        tmp = DRAWINGS_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({"items": items}, ensure_ascii=False), encoding="utf-8")
+        try:
+            tmp.chmod(0o600)
+        except OSError:
+            pass
+        tmp.replace(DRAWINGS_PATH)
+
+    def drawing_image_path(drawing_id: str) -> Path:
+        return DRAWINGS_DIR / f"{drawing_id}.png"
+
+    def drawing_image_data(drawing_id: str) -> str:
+        path = drawing_image_path(drawing_id)
+        if not path.is_file():
+            return ""
+        try:
+            return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+        except OSError:
+            return ""
+
+    def decode_drawing_image(value: str) -> bytes:
+        text = str(value or "").strip()
+        if not text:
+            return b""
+        prefix = "data:image/png;base64,"
+        if not text.startswith(prefix):
+            raise ValueError("image must be a PNG data URL")
+        try:
+            raw = base64.b64decode(text[len(prefix):], validate=True)
+        except Exception as exc:
+            raise ValueError("invalid PNG base64") from exc
+        if len(raw) > 8 * 1024 * 1024:
+            raise ValueError("drawing image too large (max 8MB)")
+        if raw and not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("invalid PNG image")
+        return raw
+
+    def normalize_drawing_scene(value) -> dict:
+        if isinstance(value, dict):
+            try:
+                encoded = json.dumps(value, ensure_ascii=False)
+            except Exception as exc:
+                raise ValueError("invalid drawing scene") from exc
+            if len(encoded.encode("utf-8")) > 4 * 1024 * 1024:
+                raise ValueError("drawing scene too large (max 4MB)")
+            return value
+        if value in (None, ""):
+            return {}
+        raise ValueError("drawing scene must be a JSON object")
+
+    def drawing_public(item: dict) -> dict:
+        row = dict(item)
+        row["image"] = drawing_image_data(str(item.get("id", "")))
+        row["scene"] = item.get("scene") if isinstance(item.get("scene"), dict) else {}
+        return row
 
     def default_redteam_fingerprint(manifest: list[dict]) -> str:
         digest = hashlib.sha256()
@@ -1329,6 +1402,94 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
         if len(remaining) == len(items):
             return JSONResponse({"ok": False, "error": "notebook not found"}, status_code=404)
         save_notebooks(remaining)
+        return {"ok": True, "count": len(remaining)}
+
+    @app.get("/api/drawings")
+    def drawing_list(request: Request):
+        require_local_auth(request)
+        items = [drawing_public(item) for item in load_drawings()]
+        return {"ok": True, "items": items, "count": len(items)}
+
+    @app.post("/api/drawings")
+    async def drawing_create(request: Request):
+        require_local_auth(request)
+        body = await request.json()
+        now = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
+        drawing_id = uuid.uuid4().hex
+        item = {
+            "id": drawing_id,
+            "title": str(body.get("title") or "未命名绘图")[:200],
+            "size": 0,
+            "scene": {},
+            "created_at": now,
+            "updated_at": now,
+        }
+        try:
+            raw = decode_drawing_image(body.get("image") or "")
+            if "scene" in body:
+                item["scene"] = normalize_drawing_scene(body.get("scene"))
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        if raw:
+            DRAWINGS_DIR.mkdir(parents=True, exist_ok=True)
+            path = drawing_image_path(drawing_id)
+            path.write_bytes(raw)
+            try:
+                path.chmod(0o600)
+            except OSError:
+                pass
+            item["size"] = len(raw)
+        items = load_drawings()
+        items.insert(0, item)
+        save_drawings(items)
+        return {"ok": True, "item": drawing_public(item), "count": len(items)}
+
+    @app.put("/api/drawings/{drawing_id}")
+    async def drawing_update(drawing_id: str, request: Request):
+        require_local_auth(request)
+        body = await request.json()
+        items = load_drawings()
+        for item in items:
+            if item.get("id") != drawing_id:
+                continue
+            if "title" in body:
+                item["title"] = str(body.get("title") or "未命名绘图")[:200]
+            if "scene" in body:
+                try:
+                    item["scene"] = normalize_drawing_scene(body.get("scene"))
+                except ValueError as exc:
+                    return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+            if "image" in body:
+                try:
+                    raw = decode_drawing_image(body.get("image") or "")
+                except ValueError as exc:
+                    return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+                path = drawing_image_path(drawing_id)
+                if raw:
+                    DRAWINGS_DIR.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(raw)
+                    try:
+                        path.chmod(0o600)
+                    except OSError:
+                        pass
+                    item["size"] = len(raw)
+                else:
+                    path.unlink(missing_ok=True)
+                    item["size"] = 0
+            item["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
+            save_drawings(items)
+            return {"ok": True, "item": dict(item), "count": len(items)}
+        return JSONResponse({"ok": False, "error": "drawing not found"}, status_code=404)
+
+    @app.delete("/api/drawings/{drawing_id}")
+    def drawing_delete(drawing_id: str, request: Request):
+        require_local_auth(request)
+        items = load_drawings()
+        remaining = [item for item in items if item.get("id") != drawing_id]
+        if len(remaining) == len(items):
+            return JSONResponse({"ok": False, "error": "drawing not found"}, status_code=404)
+        drawing_image_path(drawing_id).unlink(missing_ok=True)
+        save_drawings(remaining)
         return {"ok": True, "count": len(remaining)}
 
     @app.get("/api/ai-guide-context")
@@ -1584,6 +1745,32 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
             return Response(exc.read(), status_code=exc.code)
         except Exception as exc:
             return JSONResponse({"status": "error", "error": str(exc)}, status_code=502)
+
+    @app.middleware("http")
+    async def local_api_auth_guard(request: Request, call_next):
+        path = request.scope.get("path", "")
+        if web_gate_token:
+            prefix = f"/{web_gate_token}"
+            if path == prefix or path.startswith(prefix + "/"):
+                path = path[len(prefix):] or "/"
+        normalized = path.rstrip("/") or "/"
+        public_api = {"/api/config", "/api/connect"}
+        if normalized.startswith("/api/") and normalized not in public_api:
+            _, active_token = active_config()
+            supplied = request.headers.get("x-client-key", "")
+            valid = bool(
+                active_token
+                and supplied
+                and hmac.compare_digest(supplied, active_token)
+                and _is_human_control_token(supplied)
+            )
+            if not valid:
+                return Response(
+                    status_code=401,
+                    content=b"",
+                    headers={"WWW-Authenticate": "Bearer", "Content-Length": "0"},
+                )
+        return await call_next(request)
 
     seed_default_redteam_notes()
     if DIST.exists():

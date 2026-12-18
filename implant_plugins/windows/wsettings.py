@@ -1,5 +1,5 @@
 PLUGIN = {
-    "name": "Windows Reconnect Settings",
+    "name": "Windows 回连参数设置",
     "commands": ["wsettings"],
     "platform": "windows",
     "risk": "R1",

@@ -3,7 +3,7 @@ import os
 import urllib.request
 
 PLUGIN = {
-    "name": "Windows File Push",
+    "name": "Windows 文件下发",
     "commands": ["wupload"],
     "platform": "windows",
     "risk": "R2",
@@ -12,9 +12,14 @@ PLUGIN = {
 }
 
 
+def _win_path(value):
+    text = str(value or "").strip() or "."
+    return os.path.abspath(os.path.expanduser(text.replace("/", "\\")))
+
+
 def run(runtime, args):
     url = str(args.get("url", ""))
-    path = os.path.abspath(os.path.expanduser(str(args.get("path", ""))))
+    path = _win_path(args.get("path", ""))
     max_bytes = int(args.get("max_bytes", 0) or 0)
     expected = str(args.get("expected_sha256", "") or "").lower()
     parent = os.path.dirname(path)

@@ -3,7 +3,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 PLUGIN = {
-    "name": "Windows Port Scan",
+    "name": "Windows 端口扫描",
     "commands": ["wnmap"],
     "platform": "windows",
     "risk": "R2",

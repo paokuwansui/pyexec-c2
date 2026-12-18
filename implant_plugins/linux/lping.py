@@ -2,7 +2,7 @@ import socket
 import time
 
 PLUGIN = {
-    "name": "Linux Host Probe",
+    "name": "Linux 主机存活探测",
     "commands": ["lping"],
     "platform": "linux",
     "risk": "R1",

@@ -3,7 +3,7 @@ import hashlib
 import os
 
 PLUGIN = {
-    "name": "Linux dd Read/Write",
+    "name": "Linux 分块读写",
     "commands": ["ldd"],
     "platform": "linux",
     "risk": "R2",

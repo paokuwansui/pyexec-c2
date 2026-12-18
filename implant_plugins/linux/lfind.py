@@ -1,7 +1,7 @@
 import fnmatch
 import os
 
-PLUGIN = {"name": "Linux File Find", "commands": ["lfind"], "platform": "linux", "risk": "R1", "description": "Python implementation of find (glob)", "write_disk": False}
+PLUGIN = {"name": "Linux 文件查找", "commands": ["lfind"], "platform": "linux", "risk": "R1", "description": "Python implementation of find (glob)", "write_disk": False}
 
 
 def run(runtime, args):

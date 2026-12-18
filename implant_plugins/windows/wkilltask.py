@@ -1,5 +1,5 @@
 PLUGIN = {
-    "name": "Windows Terminate Running Task",
+    "name": "Windows 终止运行任务",
     "commands": ["wkilltask"],
     "platform": "windows",
     "risk": "R2",

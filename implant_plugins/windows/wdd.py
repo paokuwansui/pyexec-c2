@@ -3,7 +3,7 @@ import hashlib
 import os
 
 PLUGIN = {
-    "name": "Windows dd Read/Write",
+    "name": "Windows 分块读写",
     "commands": ["wdd"],
     "platform": "windows",
     "risk": "R2",
@@ -12,8 +12,13 @@ PLUGIN = {
 }
 
 
+def _win_path(value):
+    text = str(value or "").strip() or "."
+    return os.path.abspath(os.path.expanduser(text.replace("/", "\\")))
+
+
 def run(runtime, args):
-    path = os.path.abspath(os.path.expanduser(str(args.get("path", ""))))
+    path = _win_path(args.get("path", ""))
     op = str(args.get("op", "read")).lower()
     offset = int(args.get("offset", 0))
     if op == "read":

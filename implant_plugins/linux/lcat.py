@@ -1,7 +1,7 @@
 import os
 
 PLUGIN = {
-    "name": "Linux Read File",
+    "name": "Linux 读取文件",
     "commands": ["lcat"],
     "platform": "linux",
     "risk": "R1",

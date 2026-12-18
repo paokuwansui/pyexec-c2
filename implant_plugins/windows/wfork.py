@@ -1,5 +1,5 @@
 PLUGIN = {
-    "name": "Windows Standalone Fork",
+    "name": "Windows 独立 Fork",
     "commands": ["wfork"],
     "platform": "windows",
     "risk": "R2",

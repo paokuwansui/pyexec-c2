@@ -4,7 +4,7 @@ import struct
 from ctypes import wintypes
 
 PLUGIN = {
-    "name": "Windows Network Connections",
+    "name": "Windows 网络连接",
     "commands": ["wnetstat"],
     "platform": "windows",
     "risk": "R1",

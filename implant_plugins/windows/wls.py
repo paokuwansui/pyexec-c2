@@ -4,7 +4,7 @@ import stat
 import time
 
 PLUGIN = {
-    "name": "Windows List Directory",
+    "name": "Windows 列目录",
     "commands": ["wls"],
     "platform": "windows",
     "risk": "R0",
@@ -13,8 +13,13 @@ PLUGIN = {
 }
 
 
+def _win_path(value):
+    text = str(value or "").strip() or "."
+    return os.path.abspath(os.path.expanduser(text.replace("/", "\\")))
+
+
 def run(runtime, args):
-    path = os.path.abspath(os.path.expanduser(args.get("path") or "."))
+    path = _win_path(args.get("path") or ".")
     items = []
     with os.scandir(path) as entries:
         for entry in entries:

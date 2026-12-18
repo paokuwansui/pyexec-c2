@@ -3,7 +3,7 @@ import pwd
 import time
 
 PLUGIN = {
-    "name": "Linux Process List",
+    "name": "Linux 进程列表",
     "commands": ["lps"],
     "platform": "linux",
     "risk": "R0",
@@ -139,9 +139,9 @@ def run(runtime, args):
         if is_root:
             tree = ""
         else:
-            tree = prefix + ("└─ " if is_last else "├─ ")
+            tree = prefix + ("\\-- " if is_last else "|-- ")
         ordered.append((row, tree))
-        child_prefix = prefix + ("   " if is_last else "│  ") if not is_root else ""
+        child_prefix = prefix + ("    " if is_last else "|   ") if not is_root else ""
         child_pids = [item for item in children.get(pid, []) if item not in visited]
         for index, child in enumerate(child_pids):
             walk(child, child_prefix, index == len(child_pids) - 1, False)

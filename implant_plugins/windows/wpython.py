@@ -1,5 +1,5 @@
 PLUGIN = {
-    "name": "Windows Python Snippet",
+    "name": "Windows Python 代码片段",
     "commands": ["wpython"],
     "platform": "windows",
     "risk": "R3",

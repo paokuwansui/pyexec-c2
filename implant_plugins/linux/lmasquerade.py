@@ -3,7 +3,7 @@ import ctypes
 import os
 
 PLUGIN = {
-    "name": "Linux Process Masquerade",
+    "name": "Linux 进程伪装",
     "commands": ["lmasquerade"],
     "platform": "linux",
     "risk": "R1",

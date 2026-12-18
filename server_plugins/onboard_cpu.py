@@ -1,5 +1,5 @@
 PLUGIN = {
-    "name": "Onboarding Check - CPU",
+    "name": "上线校验 CPU",
     "kind": "server",
     "onboarding": True,
     "description": "Payload returns CPU core count; server applies allow/deny regex or threshold",

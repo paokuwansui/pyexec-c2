@@ -3,7 +3,7 @@ import os
 import sys
 
 PLUGIN = {
-    "name": "Windows Process Hide / Masquerade",
+    "name": "Windows 进程隐藏/伪装",
     "commands": ["wprocesshide"],
     "platform": "windows",
     "risk": "R2",

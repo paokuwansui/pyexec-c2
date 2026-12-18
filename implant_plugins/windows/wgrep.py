@@ -1,11 +1,16 @@
 import os
 import re
 
-PLUGIN = {"name": "Windows Text Search", "commands": ["wgrep"], "platform": "windows", "risk": "R1", "description": "Python implementation of Windows recursive text search", "write_disk": False}
+PLUGIN = {"name": "Windows 文本搜索", "commands": ["wgrep"], "platform": "windows", "risk": "R1", "description": "Python implementation of Windows recursive text search", "write_disk": False}
+
+
+def _win_path(value):
+    text = str(value or "").strip() or "."
+    return os.path.abspath(os.path.expanduser(text.replace("/", "\\")))
 
 
 def run(runtime, args):
-    path = os.path.abspath(os.path.expanduser(args.get("path") or "."))
+    path = _win_path(args.get("path") or ".")
     pattern = args.get("pattern") or ""
     flags = re.IGNORECASE if args.get("ignore_case") else 0
     regex = re.compile(pattern, flags)

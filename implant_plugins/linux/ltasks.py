@@ -1,5 +1,5 @@
 PLUGIN = {
-    "name": "Linux Running Tasks",
+    "name": "Linux 运行中任务",
     "commands": ["ltasks"],
     "platform": "linux",
     "risk": "R1",

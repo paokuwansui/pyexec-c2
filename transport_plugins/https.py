@@ -5,7 +5,7 @@ import pathlib
 from transport_plugins.http import handle_client
 
 PLUGIN = {
-    "name": "HTTPS Listener",
+    "name": "HTTPS 监听器",
     "protocol": "https",
     "default_port": 9003,
     "supports_payload": True,

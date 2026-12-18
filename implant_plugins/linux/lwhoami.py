@@ -1,7 +1,7 @@
 import getpass
 import os
 
-PLUGIN = {"name": "Linux Current User", "commands": ["lwhoami"], "platform": "linux", "risk": "R0", "description": "Python implementation of whoami", "write_disk": False}
+PLUGIN = {"name": "Linux 当前用户", "commands": ["lwhoami"], "platform": "linux", "risk": "R0", "description": "Python implementation of whoami", "write_disk": False}
 
 
 def run(runtime, args):

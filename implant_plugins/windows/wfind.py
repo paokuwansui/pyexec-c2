@@ -1,11 +1,16 @@
 import fnmatch
 import os
 
-PLUGIN = {"name": "Windows File Find", "commands": ["wfind"], "platform": "windows", "risk": "R1", "description": "Python implementation of Windows file search", "write_disk": False}
+PLUGIN = {"name": "Windows 文件查找", "commands": ["wfind"], "platform": "windows", "risk": "R1", "description": "Python implementation of Windows file search", "write_disk": False}
+
+
+def _win_path(value):
+    text = str(value or "").strip() or "."
+    return os.path.abspath(os.path.expanduser(text.replace("/", "\\")))
 
 
 def run(runtime, args):
-    root = os.path.abspath(os.path.expanduser(args.get("path") or "."))
+    root = _win_path(args.get("path") or ".")
     pattern = args.get("pattern") or "*"
     limit = int(args.get("limit", 2000))
     rows = []

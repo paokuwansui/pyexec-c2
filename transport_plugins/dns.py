@@ -4,7 +4,7 @@ import json
 import struct
 
 PLUGIN = {
-    "name": "DNS Listener",
+    "name": "DNS 监听器",
     "protocol": "dns",
     "default_port": 5353,
     "supports_payload": True,

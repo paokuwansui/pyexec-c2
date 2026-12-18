@@ -2,7 +2,7 @@ import os
 import shutil
 import string
 
-PLUGIN = {"name": "Windows df Disk List", "commands": ["wdf"], "platform": "windows", "risk": "R0", "description": "Python implementation of disk list", "write_disk": False}
+PLUGIN = {"name": "Windows 磁盘列表", "commands": ["wdf"], "platform": "windows", "risk": "R0", "description": "Python implementation of disk list", "write_disk": False}
 
 
 def run(runtime, args):

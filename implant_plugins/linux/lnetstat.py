@@ -3,7 +3,7 @@ import socket
 import struct
 
 PLUGIN = {
-    "name": "Linux Network Connections",
+    "name": "Linux 网络连接",
     "commands": ["lnetstat"],
     "platform": "linux",
     "risk": "R1",

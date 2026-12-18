@@ -1,4 +1,5 @@
 {
   "server": "http://127.0.0.1:61324",
-  "token": ""
+  "token": "",
+  "token_file": "../../data/ai_approval_token.txt"
 }

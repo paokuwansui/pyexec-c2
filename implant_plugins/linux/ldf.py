@@ -1,6 +1,6 @@
 import shutil
 
-PLUGIN = {"name": "Linux Disk Usage", "commands": ["ldf"], "platform": "linux", "risk": "R0", "description": "Python implementation of df", "write_disk": False}
+PLUGIN = {"name": "Linux 磁盘使用", "commands": ["ldf"], "platform": "linux", "risk": "R0", "description": "Python implementation of df", "write_disk": False}
 
 
 def run(runtime, args):

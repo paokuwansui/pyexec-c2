@@ -3,7 +3,7 @@ import hashlib
 import os
 
 PLUGIN = {
-    "name": "Linux tee Write File",
+    "name": "Linux tee 写入文件",
     "commands": ["ltee"],
     "platform": "linux",
     "risk": "R2",

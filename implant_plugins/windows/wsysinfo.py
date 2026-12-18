@@ -6,7 +6,7 @@ import socket
 import sys
 
 PLUGIN = {
-    "name": "Windows sysinfo",
+    "name": "Windows 系统信息",
     "commands": ["wsysinfo"],
     "platform": "windows",
     "risk": "R0",

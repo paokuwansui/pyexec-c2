@@ -2,7 +2,7 @@ import json
 import platform
 
 PLUGIN = {
-    "name": "Server Report",
+    "name": "服务端报告",
     "commands": ["server.report"],
     "platform": "all",
     "risk": "R0",

@@ -1,7 +1,7 @@
 import os
 
 PLUGIN = {
-    "name": "Linux cd",
+    "name": "Linux 切换目录",
     "commands": ["lcd"],
     "platform": "linux",
     "risk": "R0",

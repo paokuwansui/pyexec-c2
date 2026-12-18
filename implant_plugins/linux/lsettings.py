@@ -1,5 +1,5 @@
 PLUGIN = {
-    "name": "Linux Reconnect Settings",
+    "name": "Linux 回连参数设置",
     "commands": ["lsettings"],
     "platform": "linux",
     "risk": "R1",

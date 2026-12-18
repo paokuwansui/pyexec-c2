@@ -1,5 +1,5 @@
 PLUGIN = {
-    "name": "Windows Protocol Upgrade",
+    "name": "Windows 协议升级",
     "commands": ["wupgrade"],
     "platform": "windows",
     "risk": "R2",

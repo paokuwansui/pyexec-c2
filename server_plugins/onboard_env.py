@@ -1,7 +1,7 @@
 from server_core.onboard_rules import evaluate_targets
 
 PLUGIN = {
-    "name": "Onboarding Check - Environment Variables",
+    "name": "上线校验 环境变量",
     "kind": "server",
     "onboarding": True,
     "description": "Payload returns environment variable names; server applies allow/deny regex",

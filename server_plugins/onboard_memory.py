@@ -1,5 +1,5 @@
 PLUGIN = {
-    "name": "Onboarding Check - Memory",
+    "name": "上线校验 内存",
     "kind": "server",
     "onboarding": True,
     "description": "Payload returns memory in MB; server applies allow/deny regex or threshold",

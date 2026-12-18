@@ -1,5 +1,5 @@
 PLUGIN = {
-    "name": "Windows Terminate Beacon",
+    "name": "Windows 终止 Beacon",
     "commands": ["wkillbeacon"],
     "platform": "windows",
     "risk": "R3",

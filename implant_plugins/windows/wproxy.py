@@ -4,7 +4,7 @@ import threading
 import time
 
 PLUGIN = {
-    "name": "Windows Reverse Proxy Session",
+    "name": "Windows 反向代理会话",
     "commands": ["wproxy"],
     "platform": "windows",
     "risk": "R3",

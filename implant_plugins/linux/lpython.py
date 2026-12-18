@@ -1,5 +1,5 @@
 PLUGIN = {
-    "name": "Linux Python Snippet",
+    "name": "Linux Python 代码片段",
     "commands": ["lpython"],
     "platform": "linux",
     "risk": "R3",
