@@ -18,6 +18,8 @@ config/web.json
 config/proxy.json
 config/server.key
 config/server.crt
+config/ca.key
+config/ca.crt
 clients/ai/config.json
 clients/ai/approval_config.json
 

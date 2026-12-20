@@ -2,6 +2,7 @@ import hashlib
 import http.client
 import json
 import os
+import urllib.parse
 from urllib.parse import urlsplit
 
 PLUGIN = {
@@ -23,9 +24,6 @@ def run(runtime, args):
     path = _win_path(args.get("path", ""))
     url = str(args.get("url", ""))
     max_bytes = int(args.get("max_bytes", 0) or 0)
-    size = os.path.getsize(path)
-    if max_bytes and size > max_bytes:
-        return {"error": f"file exceeds max_bytes: {size} > {max_bytes}"}
     parsed = urlsplit(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         return {"error": "invalid transfer URL"}
@@ -37,17 +35,20 @@ def run(runtime, args):
     target = parsed.path + (("?" + parsed.query) if parsed.query else "")
     digest = hashlib.sha256()
     sent = 0
-    conn.putrequest("PUT", target)
-    conn.putheader("Content-Type", "application/octet-stream")
-    conn.putheader("Content-Length", str(size))
-    conn.putheader("X-File-Name", os.path.basename(path))
-    conn.endheaders()
     try:
         with open(path, "rb") as handle:
-            while True:
-                chunk = handle.read(65536)
+            size = os.fstat(handle.fileno()).st_size
+            if max_bytes and size > max_bytes:
+                return {"error": f"file exceeds max_bytes: {size} > {max_bytes}"}
+            conn.putrequest("PUT", target)
+            conn.putheader("Content-Type", "application/octet-stream")
+            conn.putheader("Content-Length", str(size))
+            conn.putheader("X-File-Name", urllib.parse.quote(os.path.basename(path), safe=""))
+            conn.endheaders()
+            while sent < size:
+                chunk = handle.read(min(65536, size - sent))
                 if not chunk:
-                    break
+                    raise RuntimeError("file changed size during upload")
                 digest.update(chunk)
                 conn.send(chunk)
                 sent += len(chunk)

@@ -9,6 +9,10 @@ from typing import Any, Callable
 from cryptography.fernet import Fernet
 
 
+class OnboardingStoreError(RuntimeError):
+    """Raised when an existing onboarding store cannot be authenticated or parsed."""
+
+
 class OnboardingStore:
     """Small encrypted JSON store for deployments, registrations and rules."""
 
@@ -41,11 +45,14 @@ class OnboardingStore:
             try:
                 raw = self._fernet.decrypt(self.path.read_bytes())
                 data = json.loads(raw.decode("utf-8"))
-            except Exception:
-                return self._empty()
+            except Exception as exc:
+                # Never treat a damaged/undecryptable store as empty: the next
+                # save would overwrite all deployments, registrations and rules.
+                raise OnboardingStoreError("onboarding store is corrupted or key mismatch") from exc
+            if not isinstance(data, dict):
+                raise OnboardingStoreError("onboarding store payload is not an object")
             base = self._empty()
-            if isinstance(data, dict):
-                base.update(data)
+            base.update(data)
             return base
 
     def save(self, data: dict) -> None:

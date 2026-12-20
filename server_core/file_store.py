@@ -74,7 +74,10 @@ class FileStore:
                 pass
 
     def _safe(self, rel: str | Path) -> Path:
-        path = (self.root / rel).resolve()
+        raw = Path(rel)
+        if raw.is_absolute() or ".." in raw.parts:
+            raise ValueError("path traversal is not allowed")
+        path = (self.root / raw).resolve()
         if self.root.resolve() not in path.parents and path != self.root.resolve():
             raise ValueError("path escapes data directory")
         return path
@@ -112,17 +115,21 @@ class FileStore:
 
         return _Ctx()
 
-    _SENSITIVE_KEYS = {"source", "content", "content_b64", "code", "token", "key", "key_b64", "password", "dh_private", "instance_token", "deployment_token"}
+    _SENSITIVE_KEYS = {
+        "source", "content", "content_b64", "code", "token", "key", "key_b64", "password",
+        "dh_private", "instance_token", "deployment_token", "output", "data", "result",
+        "args", "stdout", "stderr", "suggestion",
+    }
 
     def _protect_value(self, value, key: str = ""):
+        if isinstance(value, dict) and set(value.keys()) == {"__encrypted__"}:
+            return value
+        if key.lower() in self._SENSITIVE_KEYS and value is not None:
+            return {"__encrypted__": self._at_rest_fernet.encrypt(json.dumps(value, ensure_ascii=False).encode("utf-8")).decode("ascii")}
         if isinstance(value, dict):
-            if set(value.keys()) == {"__encrypted__"}:
-                return value
             return {str(k): self._protect_value(v, str(k)) for k, v in value.items()}
         if isinstance(value, list):
             return [self._protect_value(item, "") for item in value]
-        if key.lower() in self._SENSITIVE_KEYS and value is not None:
-            return {"__encrypted__": self._at_rest_fernet.encrypt(json.dumps(value, ensure_ascii=False).encode("utf-8")).decode("ascii")}
         return value
 
     def _unprotect_value(self, value):

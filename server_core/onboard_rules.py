@@ -28,8 +28,10 @@ def evaluate_threshold(rule, value):
     threshold = rule.get("threshold_value", rule.get("min_value", None))
     if threshold in (None, ""):
         return True, ""
+    if value is None or value == "":
+        return False, "missing numeric value"
     try:
-        actual = float(value or 0)
+        actual = float(value)
         target = float(threshold)
     except (TypeError, ValueError):
         return False, "invalid numeric value"

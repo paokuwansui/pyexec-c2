@@ -12,9 +12,16 @@ PLUGIN = {
 }
 
 
+MAX_SCAN_PORTS = 4096
+
+
 def parse_ports(value):
     if isinstance(value, list):
-        return [int(x) for x in value]
+        raw = [int(x) for x in value]
+        if len(raw) > MAX_SCAN_PORTS:
+            raise ValueError(f"port list exceeds {MAX_SCAN_PORTS}")
+        ports = [p for p in raw if 1 <= p <= 65535]
+        return sorted(set(ports))
     text = str(value or "1-1024")
     ports = []
     for part in text.split(","):
@@ -22,11 +29,21 @@ def parse_ports(value):
         if not part:
             continue
         if "-" in part:
-            start, end = part.split("-", 1)
-            ports.extend(range(int(start), int(end) + 1))
+            start_text, end_text = part.split("-", 1)
+            start, end = int(start_text), int(end_text)
+            if start < 1 or end > 65535 or end < start:
+                raise ValueError("port range must be within 1..65535")
+            if len(ports) + (end - start + 1) > MAX_SCAN_PORTS:
+                raise ValueError(f"port list exceeds {MAX_SCAN_PORTS}")
+            ports.extend(range(start, end + 1))
         else:
-            ports.append(int(part))
-    return sorted(set(p for p in ports if 1 <= p <= 65535))
+            port = int(part)
+            if not 1 <= port <= 65535:
+                raise ValueError("port must be within 1..65535")
+            ports.append(port)
+        if len(ports) > MAX_SCAN_PORTS:
+            raise ValueError(f"port list exceeds {MAX_SCAN_PORTS}")
+    return sorted(set(ports))
 
 
 def probe(host, port, timeout):
@@ -40,7 +57,10 @@ def probe(host, port, timeout):
 
 def run(runtime, args):
     host = str(args.get("host", ""))
-    ports = parse_ports(args.get("ports", "1-1024"))
+    try:
+        ports = parse_ports(args.get("ports", "1-1024"))
+    except ValueError as exc:
+        return {"error": str(exc)}
     timeout = float(args.get("timeout", 0.5))
     workers = max(1, min(int(args.get("workers", 100)), 500))
     open_ports = []

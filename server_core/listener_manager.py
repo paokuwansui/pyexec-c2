@@ -38,6 +38,14 @@ class ListenerManager:
         self.store = runtime.store
         self.loader = runtime.plugins
         self._handles: dict[str, Any] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    def _lock_for(self, listener_id: str) -> asyncio.Lock:
+        lock = self._locks.get(listener_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[listener_id] = lock
+        return lock
 
     def protocols(self) -> list[dict]:
         result = []
@@ -101,13 +109,15 @@ class ListenerManager:
         self.store.event("listener.created", {"listener_id": listener_id, "protocol": protocol, "port": int(port)})
         return record
 
-    async def start(self, listener_id: str) -> dict:
+    async def _start_locked(self, listener_id: str) -> dict:
         record = self.store.read_json(f"listeners/{listener_id}/listener.json")
         if not record:
             raise ListenerError(f"listener not found: {listener_id}")
         existing = self._handles.get(listener_id)
         if existing is not None and record.get("status") == "listening":
             return record
+        if existing is not None:
+            await self._stop_locked(listener_id, record)
         protocol = record["protocol"]
         plugin = self.loader.load_module("transport", protocol)
         try:
@@ -127,48 +137,63 @@ class ListenerManager:
         self.store.event("listener.started", {"listener_id": listener_id, "protocol": protocol, "port": int(record["port"])})
         return record
 
+    async def _stop_locked(self, listener_id: str, record: dict | None = None) -> bool:
+        handle = self._handles.get(listener_id)
+        if handle is None:
+            return False
+        if record is None:
+            record = self.store.read_json(f"listeners/{listener_id}/listener.json", default={}) or {}
+        protocol = str(record.get("protocol", ""))
+        try:
+            plugin = self.loader.load_module("transport", protocol)
+            await plugin.stop(handle)
+        except Exception as exc:
+            if record:
+                record["stop_error"] = str(exc)
+                record["status"] = "error"
+                record["updated_at"] = now_iso()
+                self.store.write_json(f"listeners/{listener_id}/listener.json", record)
+            raise ListenerError(f"failed to stop {protocol} listener: {exc}") from exc
+        self._handles.pop(listener_id, None)
+        return True
+
+    async def start(self, listener_id: str) -> dict:
+        async with self._lock_for(listener_id):
+            return await self._start_locked(listener_id)
+
     async def restart(self, listener_id: str) -> dict:
-        record = self.get(listener_id)
-        handle = self._handles.pop(listener_id, None)
-        if handle is not None:
-            plugin = self.loader.load_module("transport", record["protocol"])
-            try:
-                await plugin.stop(handle)
-                await asyncio.sleep(0.1)
-            except Exception:
-                pass
-        return await self.start(listener_id)
+        async with self._lock_for(listener_id):
+            record = self.store.read_json(f"listeners/{listener_id}/listener.json")
+            if not record:
+                raise ListenerError(f"listener not found: {listener_id}")
+            await self._stop_locked(listener_id, record)
+            await asyncio.sleep(0.1)
+            return await self._start_locked(listener_id)
 
     async def remove(self, listener_id: str) -> dict:
-        record = self.get(listener_id)
-        handle = self._handles.pop(listener_id, None)
-        if handle is not None:
-            try:
-                plugin = self.loader.load_module("transport", record["protocol"])
-                await plugin.stop(handle)
-                await asyncio.sleep(0.1)
-            except Exception:
-                pass
-        self.store.delete(f"listeners/{listener_id}")
-        self.store.event("listener.removed", {"listener_id": listener_id, "protocol": record.get("protocol"), "port": record.get("port")})
-        return {"id": listener_id, "protocol": record.get("protocol"), "port": record.get("port"), "removed": True}
+        async with self._lock_for(listener_id):
+            record = self.store.read_json(f"listeners/{listener_id}/listener.json")
+            if not record:
+                raise ListenerError(f"listener not found: {listener_id}")
+            await self._stop_locked(listener_id, record)
+            await asyncio.sleep(0.1)
+            self.store.delete(f"listeners/{listener_id}")
+            self._locks.pop(listener_id, None)
+            self.store.event("listener.removed", {"listener_id": listener_id, "protocol": record.get("protocol"), "port": record.get("port")})
+            return {"id": listener_id, "protocol": record.get("protocol"), "port": record.get("port"), "removed": True}
 
     async def stop(self, listener_id: str) -> dict:
-        record = self.store.read_json(f"listeners/{listener_id}/listener.json")
-        if not record:
-            raise ListenerError(f"listener not found: {listener_id}")
-        handle = self._handles.pop(listener_id, None)
-        plugin = self.loader.load_module("transport", record["protocol"])
-        if handle is not None:
-            try:
-                await plugin.stop(handle)
-            except Exception as exc:
-                record["stop_error"] = str(exc)
-        record["status"] = "stopped"
-        record["updated_at"] = now_iso()
-        self.store.write_json(f"listeners/{listener_id}/listener.json", record)
-        self.store.event("listener.stopped", {"listener_id": listener_id, "protocol": record["protocol"]})
-        return record
+        async with self._lock_for(listener_id):
+            record = self.store.read_json(f"listeners/{listener_id}/listener.json")
+            if not record:
+                raise ListenerError(f"listener not found: {listener_id}")
+            await self._stop_locked(listener_id, record)
+            record["status"] = "stopped"
+            record.pop("stop_error", None)
+            record["updated_at"] = now_iso()
+            self.store.write_json(f"listeners/{listener_id}/listener.json", record)
+            self.store.event("listener.stopped", {"listener_id": listener_id, "protocol": record["protocol"]})
+            return record
 
     def list(self) -> list[dict]:
         out = []

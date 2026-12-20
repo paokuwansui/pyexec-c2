@@ -17,7 +17,8 @@ PLUGIN = {
 UDP_MAX_DATAGRAM = 1200
 UDP_MAX_MESSAGE = 64 * 1024
 UDP_FRAGMENT_TTL = 30.0
-UDP_MAX_ASSEMBLIES = 64
+UDP_MAX_ASSEMBLIES = 256
+UDP_MAX_ASSEMBLIES_PER_SOURCE = 4
 
 
 def _fragment_payload(raw, kind, message_id=None):
@@ -59,9 +60,6 @@ class UdpProtocol(asyncio.DatagramProtocol):
         for key, item in list(self.assemblies.items()):
             if now - float(item.get("updated_at", 0)) > UDP_FRAGMENT_TTL:
                 self.assemblies.pop(key, None)
-        while len(self.assemblies) > UDP_MAX_ASSEMBLIES:
-            oldest = min(self.assemblies.items(), key=lambda pair: pair[1].get("updated_at", 0))[0]
-            self.assemblies.pop(oldest, None)
 
     def _send_fragmented(self, addr, response):
         raw = json.dumps(response, ensure_ascii=False).encode("utf-8")
@@ -84,9 +82,13 @@ class UdpProtocol(asyncio.DatagramProtocol):
         expected_crc = str(packet.get("c", ""))
         if expected_crc and expected_crc != f"{zlib.crc32(chunk) & 0xffffffff:08x}":
             return
-        key = (str(addr[0]), int(addr[1]), message_id)
+        source_ip, source_port = str(addr[0]), int(addr[1])
+        key = (source_ip, source_port, message_id)
         state = self.assemblies.get(key)
         if not state:
+            source_count = sum(1 for item_key in self.assemblies if item_key[0] == source_ip and item_key[1] == source_port)
+            if source_count >= UDP_MAX_ASSEMBLIES_PER_SOURCE or len(self.assemblies) >= UDP_MAX_ASSEMBLIES:
+                return
             state = {
                 "total": total,
                 "digest": str(packet.get("h", "")),

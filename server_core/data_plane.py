@@ -36,6 +36,7 @@ class DataPlaneManager:
             "host": str(self.runtime.settings.payload_host or "0.0.0.0"),
             "port": int(self.runtime.settings.payload_port or 61325),
             "public_host": str(self.runtime.settings.payload_public_host or ""),
+            "tls_enabled": False,
         }
         try:
             value = json.loads(self.config_path.read_text(encoding="utf-8"))
@@ -62,12 +63,19 @@ class DataPlaneManager:
     def _public_host(self) -> str:
         host = str(self._config.get("public_host") or self.runtime.settings.payload_public_host or self.runtime.settings.host or "127.0.0.1")
         if host in {"0.0.0.0", "::", ""}:
-            host = "127.0.0.1"
+            try:
+                from .listener_manager import detect_local_ip
+                host = detect_local_ip()
+            except Exception:
+                host = "127.0.0.1"
         return host
+
+    def _scheme(self) -> str:
+        return "https" if bool(self._config.get("tls_enabled", False)) else "http"
 
     @property
     def base_url(self) -> str:
-        return f"http://{format_url_host(self._public_host())}:{int(self._config.get('port') or 61325)}"
+        return f"{self._scheme()}://{format_url_host(self._public_host())}:{int(self._config.get('port') or 61325)}"
 
     def _state(self) -> dict:
         host = str(self._config.get("host") or "0.0.0.0")
@@ -80,7 +88,8 @@ class DataPlaneManager:
             "host": host,
             "port": port,
             "public_host": self._config.get("public_host") or "",
-            "public_url": f"http://{format_url_host(public_host)}:{port}",
+            "tls_enabled": bool(self._config.get("tls_enabled", False)),
+            "public_url": f"{self._scheme()}://{format_url_host(public_host)}:{port}",
             "error": self._error,
             "routes": ["/p/<payload-token>", "/u/<upload-ticket>/", "/d/<download-ticket>/<folder>/<filename>.file"],
         }
@@ -120,9 +129,19 @@ class DataPlaneManager:
             raise DataPlaneError("数据面端口不能与控制面端口相同")
         return host, port
 
-    def _spawn_server(self, host: str, port: int):
+    def _tls_files(self, tls_enabled: bool) -> tuple[Path | None, Path | None]:
+        if not tls_enabled:
+            return None, None
+        cert_path = self.runtime.settings.config_dir / "server.crt"
+        key_path = self.runtime.settings.config_dir / "server.key"
+        if not cert_path.is_file() or not key_path.is_file():
+            raise DataPlaneError("请先生成 HTTPS 证书（监听与载荷页面点击“生成 HTTPS 自签名证书”）")
+        return cert_path, key_path
+
+    def _spawn_server(self, host: str, port: int, tls_enabled: bool = False):
         from .payload_server import create_payload_app
 
+        cert_path, key_path = self._tls_files(tls_enabled)
         app = create_payload_app(self.runtime.settings.runtime_dir)
         config = uvicorn.Config(
             app,
@@ -132,6 +151,8 @@ class DataPlaneManager:
             access_log=False,
             server_header=False,
             date_header=False,
+            ssl_certfile=str(cert_path) if cert_path else None,
+            ssl_keyfile=str(key_path) if key_path else None,
         )
         server = uvicorn.Server(config)
         server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
@@ -157,31 +178,38 @@ class DataPlaneManager:
         if thread is not None:
             thread.join(timeout=8.0)
 
-    def _start_sync(self, host: str, port: int, public_host: str) -> dict:
+    def _start_sync(self, host: str, port: int, public_host: str, tls_enabled: bool | None = None) -> dict:
         host, port = self._validate(host, port)
         public_host = str(public_host or "").strip()
         if public_host and not re.fullmatch(r"[A-Za-z0-9._:\[\]-]{1,253}", public_host):
             raise DataPlaneError("public_host 必须是 IP 或域名")
+        if tls_enabled is None:
+            tls_enabled = bool(self._config.get("tls_enabled", False))
+        tls_enabled = bool(tls_enabled)
+        if tls_enabled:
+            self._tls_files(True)
         with self._lock:
             old_server = self._server
             old_thread = self._thread
             old_running = old_server is not None and bool(getattr(old_server, "started", False))
             old_host = str(self._config.get("host") or "")
             old_port = int(self._config.get("port") or 0)
-            same_endpoint = old_running and self._is_alive() and old_host == host and old_port == port
+            old_tls = bool(self._config.get("tls_enabled", False))
+            same_endpoint = old_running and self._is_alive() and old_host == host and old_port == port and old_tls == tls_enabled
             if same_endpoint:
                 self._config = {
                     "enabled": True,
                     "host": host,
                     "port": port,
                     "public_host": str(public_host or ""),
+                    "tls_enabled": tls_enabled,
                 }
                 self._write_config(self._config)
                 self._status = "listening"
                 self._error = ""
                 return self._state()
             try:
-                new_server, new_thread = self._spawn_server(host, port)
+                new_server, new_thread = self._spawn_server(host, port, tls_enabled)
             except Exception as exc:
                 self._error = str(exc)
                 if old_running:
@@ -199,6 +227,7 @@ class DataPlaneManager:
                 "host": host,
                 "port": port,
                 "public_host": str(public_host or ""),
+                "tls_enabled": tls_enabled,
             }
             self._write_config(self._config)
             self._status = "listening"
@@ -223,13 +252,13 @@ class DataPlaneManager:
             self._error = ""
             return self._state()
 
-    async def start(self, host: str, port: int, public_host: str = "") -> dict:
-        return await asyncio.to_thread(self._start_sync, host, port, public_host)
+    async def start(self, host: str, port: int, public_host: str = "", tls_enabled: bool | None = None) -> dict:
+        return await asyncio.to_thread(self._start_sync, host, port, public_host, tls_enabled)
 
     async def stop(self, persist_disabled: bool = True) -> dict:
         return await asyncio.to_thread(self._stop_sync, persist_disabled)
 
-    async def apply(self, enabled: bool, host: str, port: int, public_host: str = "") -> dict:
+    async def apply(self, enabled: bool, host: str, port: int, public_host: str = "", tls_enabled: bool | None = None) -> dict:
         if enabled:
-            return await self.start(host, port, public_host)
+            return await self.start(host, port, public_host, tls_enabled)
         return await self.stop()

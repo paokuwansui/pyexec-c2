@@ -48,6 +48,15 @@ def _touch(runtime, sid):
     timer.start()
 
 
+def _send_all(sock, data, timeout=30.0):
+    old = sock.gettimeout()
+    sock.settimeout(timeout)
+    try:
+        sock.sendall(data)
+    finally:
+        sock.settimeout(old)
+
+
 def run(runtime, args):
     op = args.get("op", "")
     sessions = _sessions(runtime)
@@ -81,7 +90,7 @@ def run(runtime, args):
         _touch(runtime, sid)
         sock = item["sock"]
         data = base64.b64decode(args.get("data_b64", ""))
-        sock.sendall(data)
+        _send_all(sock, data)
         return {"bytes": len(data)}
     if op == "close":
         sid = args["session_id"]

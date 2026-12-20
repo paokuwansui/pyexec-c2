@@ -10,6 +10,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+import ast
 
 from .code_delivery import CodeDeliveryPipeline
 from .file_store import FileStore, new_id, now_iso
@@ -22,15 +23,17 @@ class TaskError(Exception):
 
 class TaskEngine:
     TASK_LEASE_SECONDS = 8.0
-    MAX_RESULT_CHUNKS = 256
+    MAX_RESULT_CHUNKS = 8192
     MAX_RESULT_CHUNK_BYTES = 1024 * 1024
     MAX_RESULT_TOTAL_BYTES = 64 * 1024 * 1024
+    EXECUTION_TIMEOUT_SECONDS = 1800.0
 
     def __init__(self, store: FileStore, pipeline: CodeDeliveryPipeline):
         self.store = store
         self.pipeline = pipeline
         self._lock = threading.RLock()
         self._leases: dict[str, dict] = {}
+        self._execution_deadlines: dict[str, tuple[str, float]] = {}
         self._last_cancel_scan = 0.0
         self._recover_interrupted_tasks()
 
@@ -78,6 +81,7 @@ class TaskEngine:
         if source is None:
             plugin = self.resolve_plugin(beacon_id, plugin)
             source = self.pipeline_source_for_plugin(plugin)
+            self._validate_plugin_platform(beacon_id, plugin, source)
             source_type = "plugin"
         inline_removed = 0
         if plugin in {"lpython", "wpython"} and isinstance(args, dict) and args.get("code"):
@@ -123,6 +127,32 @@ class TaskEngine:
                 )
         self.store.event("task.created", {"task_id": task_id, "beacon_id": beacon_id, "plugin": plugin, "mode": mode})
         return self._public(record)
+
+    @staticmethod
+    def _manifest_platform(source: str) -> str:
+        try:
+            tree = ast.parse(source)
+            for node in tree.body:
+                if isinstance(node, ast.Assign) and len(node.targets) == 1:
+                    target = node.targets[0]
+                    if isinstance(target, ast.Name) and target.id == "PLUGIN":
+                        value = ast.literal_eval(node.value)
+                        if isinstance(value, dict):
+                            return str(value.get("platform", "") or "").lower()
+        except Exception:
+            pass
+        return ""
+
+    def _validate_plugin_platform(self, beacon_id: str, plugin: str, source: str) -> None:
+        if not plugin or plugin.startswith("control."):
+            return
+        beacon = self.store.read_json(f"beacons/{beacon_id}/beacon.json", default={}) or {}
+        beacon_platform = str(beacon.get("platform", "") or "").lower()
+        if beacon_platform not in {"linux", "windows"}:
+            return
+        plugin_platform = self._manifest_platform(source)
+        if plugin_platform and plugin_platform not in {"all", beacon_platform}:
+            raise TaskError(f"plugin {plugin} platform {plugin_platform} does not match beacon platform {beacon_platform}")
 
     def _plugin_exists(self, name: str) -> bool:
         plugins_root = self.store.root.parent / "implant_plugins"
@@ -198,9 +228,26 @@ class TaskEngine:
             display=f"控制: {action}",
         )
 
-    def list_tasks(self, beacon_id: str | None = None, limit: int = 200) -> list[dict]:
+    def summary(self) -> dict:
         self._expire_cancel_requests()
+        self._expire_execution_deadlines()
+        counts = {"total": 0, "queued": 0, "dispatched": 0, "succeeded": 0, "failed": 0, "cancelled": 0, "active": 0}
+        for directory in self.store.list_dirs("tasks"):
+            record = self.store.read_json(f"tasks/{directory.name}/task.json", default={}) or {}
+            if not record:
+                continue
+            counts["total"] += 1
+            status = str(record.get("status") or "unknown")
+            if status in counts:
+                counts[status] += 1
+        counts["active"] = counts["queued"] + counts["dispatched"]
+        return counts
+
+    def list_tasks(self, beacon_id: str | None = None, limit: int = 200, compact: bool = False, output_limit: int = 1200) -> list[dict]:
+        self._expire_cancel_requests()
+        self._expire_execution_deadlines()
         tasks = []
+        output_limit = max(0, int(output_limit or 0))
         for directory in self.store.list_dirs("tasks"):
             record = self.store.read_json(f"tasks/{directory.name}/task.json")
             if not record:
@@ -213,15 +260,34 @@ class TaskEngine:
                 result = self.store.read_json(f"results/{directory.name}/result.json", default={}) or {}
                 if result:
                     record = dict(record)
-                    record["output"] = result.get("output", "")
-                    record["error"] = result.get("error", "")
-                    record["result"] = result
+                    output = str(result.get("output", "") or "")
+                    error = str(result.get("error", "") or "")
+                    if compact and output_limit and len(output) > output_limit:
+                        output = output[:output_limit] + "\n[output truncated in list view]"
+                    if compact and len(error) > 2000:
+                        error = error[:2000] + "\n[error truncated in list view]"
+                    record["output"] = output
+                    record["error"] = error
+                    if not compact:
+                        record["result"] = result
+            if compact:
+                record = dict(record)
+                record.pop("result", None)
+                for key in ("original_hash", "stripped_hash", "lease_until", "delivery_count", "removed_comment_tokens", "inline_removed_comment_tokens"):
+                    record.pop(key, None)
+                output = str(record.get("output") or "")
+                if output_limit and len(output) > output_limit:
+                    record["output"] = output[:output_limit] + "\n[output truncated in list view]"
+                error = str(record.get("error") or "")
+                if len(error) > 2000:
+                    record["error"] = error[:2000] + "\n[error truncated in list view]"
             tasks.append(self._public(record))
         tasks.sort(key=lambda item: item.get("created_at", ""), reverse=True)
         return tasks[:max(1, int(limit))]
 
     def get_task(self, task_id: str) -> dict:
         self._expire_cancel_requests()
+        self._expire_execution_deadlines()
         record = self.store.read_json(f"tasks/{task_id}/task.json")
         if not record:
             raise TaskError(f"task not found: {task_id}")
@@ -316,7 +382,7 @@ class TaskEngine:
         }]
 
     def ack_tasks(self, beacon_id: str, task_ids: list[str]) -> dict:
-        """Confirm task delivery. Leases are removed only after client ACK."""
+        """Confirm task delivery and start an execution deadline."""
         acknowledged = []
         with self._lock:
             for task_id in task_ids:
@@ -326,11 +392,33 @@ class TaskEngine:
                 self._leases.pop(str(task_id), None)
                 record = self.store.read_json(f"tasks/{task_id}/task.json", default={})
                 if record:
+                    deadline = time.time() + float(self.EXECUTION_TIMEOUT_SECONDS)
+                    deadline_iso = (datetime.now().astimezone() + timedelta(seconds=float(self.EXECUTION_TIMEOUT_SECONDS))).isoformat()
                     record["acknowledged_at"] = now_iso()
+                    record["execution_deadline"] = deadline_iso
                     record["lease_until"] = None
                     self.store.write_json(f"tasks/{task_id}/task.json", record)
+                    self._execution_deadlines[str(task_id)] = (beacon_id, deadline)
                 acknowledged.append(str(task_id))
         return {"acknowledged": acknowledged, "count": len(acknowledged)}
+
+    def _expire_execution_deadlines(self) -> None:
+        now = time.time()
+        for task_id, item in list(self._execution_deadlines.items()):
+            beacon_id, deadline = item
+            if deadline > now:
+                continue
+            self._execution_deadlines.pop(task_id, None)
+            with self._lock:
+                record = self.store.read_json(f"tasks/{task_id}/task.json", default={})
+                if not record or record.get("status") in {"succeeded", "failed", "cancelled"}:
+                    continue
+                record["status"] = "failed"
+                record["error"] = "execution timed out after beacon ACK"
+                record["finished_at"] = now_iso()
+                record["lease_until"] = None
+                self.store.write_json(f"tasks/{task_id}/task.json", record)
+                self.store.event("task.execution_timeout", {"task_id": task_id, "beacon_id": beacon_id})
 
     def _append_queue_entry(self, beacon_id: str, task_id: str, created_at: str | None = None) -> None:
         queue_rel = f"queues/{beacon_id}/pending.jsonl"
@@ -434,41 +522,53 @@ class TaskEngine:
             raise TaskError("result lease belongs to another beacon")
 
     def record_result_chunk(self, task_id: str, chunk_index: int, chunk_total: int, chunk_b64: str, chunk_hash: str = "", beacon_id: str | None = None) -> dict:
-        record = self.store.read_json(f"tasks/{task_id}/task.json")
-        self._validate_result_writer(task_id, record, beacon_id)
-        if chunk_total < 1 or chunk_total > self.MAX_RESULT_CHUNKS or chunk_index < 0 or chunk_index >= chunk_total:
-            raise TaskError("invalid result chunk index or total")
-        try:
-            raw = base64.b64decode(chunk_b64, validate=True)
-        except Exception as exc:
-            raise TaskError("invalid result chunk encoding") from exc
-        if len(raw) > self.MAX_RESULT_CHUNK_BYTES:
-            raise TaskError("result chunk too large")
-        chunks_dir = self.store.path(f"results/{task_id}/chunks")
-        chunks_dir.mkdir(parents=True, exist_ok=True)
-        existing = list(chunks_dir.glob("*.part"))
-        total_size = sum(item.stat().st_size for item in existing)
-        if total_size + len(raw) > self.MAX_RESULT_TOTAL_BYTES:
-            raise TaskError("result too large")
-        (chunks_dir / f"{chunk_index:06d}.part").write_bytes(raw)
-        if len(list(chunks_dir.glob("*.part"))) < chunk_total:
-            return {"complete": False, "received": len(list(chunks_dir.glob("*.part"))), "total": chunk_total}
-        assembled = b"".join((chunks_dir / f"{i:06d}.part").read_bytes() for i in range(chunk_total))
-        if chunk_hash and hashlib.sha256(assembled).hexdigest() != chunk_hash:
+        with self._lock:
+            record = self.store.read_json(f"tasks/{task_id}/task.json")
+            self._validate_result_writer(task_id, record, beacon_id)
+            if chunk_total < 1 or chunk_total > self.MAX_RESULT_CHUNKS or chunk_index < 0 or chunk_index >= chunk_total:
+                raise TaskError("invalid result chunk index or total")
+            try:
+                raw = base64.b64decode(chunk_b64, validate=True)
+            except Exception as exc:
+                raise TaskError("invalid result chunk encoding") from exc
+            if len(raw) > self.MAX_RESULT_CHUNK_BYTES:
+                raise TaskError("result chunk too large")
+            chunks_dir = self.store.path(f"results/{task_id}/chunks")
+            chunks_dir.mkdir(parents=True, exist_ok=True)
+            existing = list(chunks_dir.glob("*.part"))
+            total_size = sum(item.stat().st_size for item in existing)
+            if total_size + len(raw) > self.MAX_RESULT_TOTAL_BYTES:
+                raise TaskError("result too large")
+            (chunks_dir / f"{chunk_index:06d}.part").write_bytes(raw)
+            if len(list(chunks_dir.glob("*.part"))) < chunk_total:
+                return {"complete": False, "received": len(list(chunks_dir.glob("*.part"))), "total": chunk_total}
+            assembled = b"".join((chunks_dir / f"{i:06d}.part").read_bytes() for i in range(chunk_total))
+            if chunk_hash and hashlib.sha256(assembled).hexdigest() != chunk_hash:
+                shutil.rmtree(chunks_dir, ignore_errors=True)
+                raise TaskError("result chunk hash mismatch")
+            try:
+                payload = json.loads(assembled.decode("utf-8"))
+            except Exception as exc:
+                shutil.rmtree(chunks_dir, ignore_errors=True)
+                raise TaskError("invalid result chunk payload") from exc
+            if not isinstance(payload, dict):
+                shutil.rmtree(chunks_dir, ignore_errors=True)
+                raise TaskError("result chunk payload must be a JSON object")
+            result = self.record_result(
+                task_id,
+                output=str(payload.get("output", "")),
+                error=str(payload.get("error", "")),
+                data=payload.get("data"),
+                beacon_id=beacon_id,
+            )
             shutil.rmtree(chunks_dir, ignore_errors=True)
-            raise TaskError("result chunk hash mismatch")
-        payload = json.loads(assembled.decode("utf-8"))
-        result = self.record_result(
-            task_id,
-            output=str(payload.get("output", "")),
-            error=str(payload.get("error", "")),
-            data=payload.get("data"),
-            beacon_id=beacon_id,
-        )
-        shutil.rmtree(chunks_dir, ignore_errors=True)
-        return {"complete": True, "result": result}
+            return {"complete": True, "result": result}
 
     def record_result(self, task_id: str, output: str, error: str = "", data: Any = None, artifact: dict | None = None, beacon_id: str | None = None) -> dict:
+        with self._lock:
+            return self._record_result_locked(task_id, output, error, data, artifact, beacon_id)
+
+    def _record_result_locked(self, task_id: str, output: str, error: str = "", data: Any = None, artifact: dict | None = None, beacon_id: str | None = None) -> dict:
         record = self.store.read_json(f"tasks/{task_id}/task.json")
         self._validate_result_writer(task_id, record, beacon_id)
         plugin_error = ""
@@ -497,8 +597,8 @@ class TaskEngine:
         record["error"] = effective_error
         record["lease_until"] = None
         self.store.write_json(f"tasks/{task_id}/task.json", record)
-        with self._lock:
-            self._leases.pop(task_id, None)
+        self._leases.pop(task_id, None)
+        self._execution_deadlines.pop(task_id, None)
         self.store.event(
             "task.result_received",
             {"task_id": task_id, "beacon_id": record.get("beacon_id"), "status": record["status"], "bytes": result["output_bytes"]},
@@ -584,29 +684,31 @@ class TaskEngine:
             self.store.event("task.cancel_timeout", {"task_id": directory.name, "beacon_id": record.get("beacon_id")})
 
     def cancel_task(self, task_id: str) -> dict:
-        record = self.store.read_json(f"tasks/{task_id}/task.json")
-        if not record:
-            raise TaskError(f"task not found: {task_id}")
-        status = str(record.get("status", ""))
-        if status in {"succeeded", "failed", "cancelled"}:
-            return {"task": self._public(record), "idempotent": True}
-        if status == "cancel_requested":
-            return {"task": self._public(record), "idempotent": True}
-        beacon_id = record["beacon_id"]
-        if status == "queued":
-            record["status"] = "cancelled"
-            record["finished_at"] = now_iso()
-            record["error"] = "cancelled while queued"
+        with self._lock:
+            record = self.store.read_json(f"tasks/{task_id}/task.json")
+            if not record:
+                raise TaskError(f"task not found: {task_id}")
+            status = str(record.get("status", ""))
+            if status in {"succeeded", "failed", "cancelled"}:
+                return {"task": self._public(record), "idempotent": True}
+            if status == "cancel_requested":
+                return {"task": self._public(record), "idempotent": True}
+            beacon_id = record["beacon_id"]
+            if status == "queued":
+                record["status"] = "cancelled"
+                record["finished_at"] = now_iso()
+                record["error"] = "cancelled while queued"
+                self.store.write_json(f"tasks/{task_id}/task.json", record)
+                self._remove_pending_task(beacon_id, task_id)
+                self.store.event("task.cancelled", {"task_id": task_id, "beacon_id": beacon_id, "queued": True})
+                return {"task": self._public(record), "queued": True, "idempotent": False}
+            control = self.create_control_task(beacon_id, "cancel_task", {"task_id": task_id})
+            record["status"] = "cancel_requested"
+            record["cancel_requested_at"] = now_iso()
             self.store.write_json(f"tasks/{task_id}/task.json", record)
-            self._remove_pending_task(beacon_id, task_id)
-            self.store.event("task.cancelled", {"task_id": task_id, "beacon_id": beacon_id, "queued": True})
-            return {"task": self._public(record), "queued": True, "idempotent": False}
-        control = self.create_control_task(beacon_id, "cancel_task", {"task_id": task_id})
-        record["status"] = "cancel_requested"
-        record["cancel_requested_at"] = now_iso()
-        self.store.write_json(f"tasks/{task_id}/task.json", record)
-        self.store.event("task.cancel_requested", {"task_id": task_id, "beacon_id": beacon_id, "control_task": control["id"]})
-        return {"task": self._public(record), "control_task": control, "idempotent": False}
+            self._execution_deadlines.pop(task_id, None)
+            self.store.event("task.cancel_requested", {"task_id": task_id, "beacon_id": beacon_id, "control_task": control["id"]})
+            return {"task": self._public(record), "control_task": control, "idempotent": False}
 
     def wait_for_task(self, task_id: str, timeout: float = 30.0, poll: float = 0.2) -> dict | None:
         deadline = time.time() + timeout

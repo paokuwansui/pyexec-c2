@@ -1,7 +1,9 @@
 import gzip
 import hashlib
+import io
 import os
 import shlex
+import signal
 import subprocess
 import urllib.parse
 import urllib.request
@@ -55,15 +57,23 @@ def _decompress(data, args, max_bytes):
         return data
     try:
         if mode in {"zlib", "deflate"}:
-            result = zlib.decompress(data)
+            obj = zlib.decompressobj()
+            result = obj.decompress(data, max_bytes + 1)
+            if len(result) > max_bytes or obj.unconsumed_tail:
+                raise ValueError("decompressed executable exceeds max_bytes")
+            tail = obj.flush()
+            if len(result) + len(tail) > max_bytes:
+                raise ValueError("decompressed executable exceeds max_bytes")
+            result += tail
         elif mode in {"gzip", "gz"}:
-            result = gzip.decompress(data)
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as gz:
+                result = gz.read(max_bytes + 1)
+                if len(result) > max_bytes or gz.read(1):
+                    raise ValueError("decompressed executable exceeds max_bytes")
         else:
             raise ValueError(f"unsupported compression: {mode}")
     except Exception as exc:
         raise ValueError(f"decompression failed: {exc}") from exc
-    if len(result) > max_bytes:
-        raise ValueError(f"decompressed executable exceeds max_bytes ({max_bytes})")
     return result
 
 
@@ -81,6 +91,9 @@ def _extra_args(args):
 def run(runtime, args):
     try:
         mode, source, data = _source(args)
+        expected = str(args.get("expected_sha256") or "").strip().lower()
+        if expected and hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError("executable sha256 mismatch")
         max_bytes = max(1, min(int(args.get("max_bytes", 128 * 1024 * 1024)), 512 * 1024 * 1024))
         data = _decompress(data, args, max_bytes)
     except Exception as exc:
@@ -96,7 +109,12 @@ def run(runtime, args):
     fd = None
     try:
         fd = os.memfd_create("memexec", 0)
-        os.write(fd, data)
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("short write to memfd")
+            view = view[written:]
         os.lseek(fd, 0, os.SEEK_SET)
         os.set_inheritable(fd, True)
         executable = f"/proc/self/fd/{fd}"
@@ -108,15 +126,28 @@ def run(runtime, args):
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             env=dict(os.environ),
+            start_new_session=True,
         )
+        tracked = False
+        if callable(getattr(runtime, "track_process", None)):
+            runtime.track_process(proc)
+            tracked = True
         try:
             output, _ = proc.communicate(timeout=timeout)
             timed_out = False
         except subprocess.TimeoutExpired:
-            proc.kill()
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
             output, _ = proc.communicate()
             timed_out = True
+        finally:
+            if tracked and callable(getattr(runtime, "untrack_process", None)):
+                runtime.untrack_process(proc)
         exit_code = proc.returncode
+        if output and len(output) > 1024 * 1024:
+            output = output[:1024 * 1024] + b"\n[output truncated at 1MB]"
     except Exception as exc:
         return {"ok": False, "error": f"memory execution failed: {exc}", "mode": mode, "source": source}
     finally:

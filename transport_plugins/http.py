@@ -15,7 +15,10 @@ async def _read_request(reader):
     data = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=10)
     head, body = data.split(b"\r\n\r\n", 1)
     lines = head.decode("latin1").split("\r\n")
-    method, path, _ = lines[0].split(" ", 2)
+    parts = lines[0].split(" ", 2)
+    if len(parts) != 3:
+        raise ValueError("malformed request line")
+    method, path, _ = parts
     headers = {}
     for line in lines[1:]:
         if ":" in line:
@@ -24,30 +27,53 @@ async def _read_request(reader):
     length = int(headers.get("content-length", "0"))
     if length < 0 or length > 64 * 1024 * 1024:
         raise ValueError("request body too large")
-    while len(body) < length:
-        body += await asyncio.wait_for(reader.read(length - len(body)), timeout=30)
+    if len(body) > length:
+        body = body[:length]
+    if len(body) < length:
+        remaining = length - len(body)
+        try:
+            # readexactly raises immediately on premature EOF; a raw
+            # StreamReader.read() would busy-spin and starve the event loop.
+            body += await asyncio.wait_for(reader.readexactly(remaining), timeout=30)
+        except asyncio.IncompleteReadError as exc:
+            raise ValueError("premature EOF in request body") from exc
     return method, path, headers, body
+
+
+async def _empty_401(writer):
+    writer.write(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    await writer.drain()
 
 
 async def handle_client(runtime, listener, reader, writer):
     try:
-        method, path, headers, body = await _read_request(reader)
+        try:
+            method, path, headers, body = await _read_request(reader)
+        except Exception:
+            await _empty_401(writer)
+            return
         parsed = urllib.parse.urlsplit(path)
+        if method != "POST" or parsed.path not in {"/poll", "/"}:
+            # Wrong protocol/method/path does not disclose listener behavior.
+            await _empty_401(writer)
+            return
         client_ip = ""
         peer = writer.get_extra_info("peername")
         if isinstance(peer, (tuple, list)) and peer:
             client_ip = str(peer[0])
-        if method == "POST" and parsed.path in {"/poll", "/"}:
+        try:
             request = json.loads(body.decode("utf-8"))
+            if not isinstance(request, dict):
+                await _empty_401(writer)
+                return
             request["_client_ip"] = client_ip
             response = runtime.transport_poll(request)
-        else:
-            writer.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            await writer.drain()
+        except Exception:
+            # Invalid/absent encrypted payload token: identical empty 401.
+            await _empty_401(writer)
             return
-        if not response.get("data"):
-            writer.write(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            await writer.drain()
+        if not isinstance(response, dict) or not response.get("data"):
+            await _empty_401(writer)
             return
         payload = json.dumps(response).encode("utf-8")
         writer.write(
@@ -60,8 +86,7 @@ async def handle_client(runtime, listener, reader, writer):
         await writer.drain()
     except Exception:
         try:
-            writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            await writer.drain()
+            await _empty_401(writer)
         except Exception:
             pass
     finally:

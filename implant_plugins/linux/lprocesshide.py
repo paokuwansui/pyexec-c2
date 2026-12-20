@@ -11,15 +11,22 @@ PLUGIN = {
     "write_disk": False,
 }
 
-_BUFFERS = []
+# Buffers are kept in runtime.shared so they live for the entire implant
+# process; task-local globals/module lists may be collected after execution.
+def _process_name_buffers(runtime):
+    buffers = runtime.shared.get("process_name_buffers")
+    if not isinstance(buffers, list):
+        buffers = []
+        runtime.shared["process_name_buffers"] = buffers
+    return buffers
 
 
-def _replace_glibc_name(libc, symbol, value):
+def _replace_glibc_name(runtime, libc, symbol, value):
     try:
         pointer = ctypes.c_void_p.in_dll(libc, symbol)
         buffer = ctypes.create_string_buffer(value + b"\x00")
         pointer.value = ctypes.addressof(buffer)
-        _BUFFERS.append(buffer)
+        _process_name_buffers(runtime).append(buffer)
     except Exception:
         pass
 
@@ -39,9 +46,9 @@ def run(runtime, args):
         rc = prctl(15, ctypes.c_char_p(comm), 0, 0, 0)
         if rc != 0:
             raise OSError(ctypes.get_errno(), "prctl(PR_SET_NAME) failed")
-        _replace_glibc_name(libc, "__progname", comm)
-        _replace_glibc_name(libc, "program_invocation_short_name", comm)
-        _replace_glibc_name(libc, "program_invocation_name", raw)
+        _replace_glibc_name(runtime, libc, "__progname", comm)
+        _replace_glibc_name(runtime, libc, "program_invocation_short_name", comm)
+        _replace_glibc_name(runtime, libc, "program_invocation_name", raw)
         try:
             sys.argv[0] = name
         except Exception:

@@ -73,6 +73,7 @@ def main() -> int:
     parser.add_argument("--pending", action="store_true", help="list pending approvals")
     parser.add_argument("--approve", default="", help="approve an approval id")
     parser.add_argument("--reject", default="", help="reject an approval id")
+    parser.add_argument("--advice", default="", help="rejection suggestion returned to the AI worker (used with --reject)")
     parser.add_argument("--approve-all", action="store_true", help="approve every pending approval")
     parser.add_argument("--reject-all", action="store_true", help="reject every pending approval")
     parser.add_argument("--show-approval", default="", help="show one approval by id")
@@ -106,6 +107,8 @@ def main() -> int:
         action, args = "approval.approve", {"approval_id": ns.approve}
     elif ns.reject:
         action, args = "approval.reject", {"approval_id": ns.reject}
+        if ns.advice:
+            args["suggestion"] = ns.advice
     elif ns.approve_all:
         action, args = "approval.approve_all", {}
     elif ns.reject_all:
@@ -132,7 +135,14 @@ def main() -> int:
     result = request(server, request_token, action, args, ns.timeout, note=ns.note)
     if (ns.wait or ns.wait_task) and result.get("status") == "ok":
         data = result.get("data") or {}
-        task_id = ns.wait_task or (data.get("id") if isinstance(data, dict) else None)
+        task_id = ns.wait_task
+        if not task_id and isinstance(data, dict):
+            candidate = data.get("id")
+            nested = data.get("task") if isinstance(data.get("task"), dict) else {}
+            if not candidate and nested:
+                candidate = nested.get("id")
+            if isinstance(candidate, str) and candidate.startswith("task_"):
+                task_id = candidate
         if task_id:
             result = wait_for_task(task_id)
     print(json.dumps(result, ensure_ascii=False, indent=2))

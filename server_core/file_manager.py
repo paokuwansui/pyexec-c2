@@ -25,6 +25,7 @@ from .file_store import new_id, now_iso
 
 DEFAULT_MAX_BYTES = 2 * 1024 * 1024 * 1024
 DEFAULT_TTL_SECONDS = 3600
+DEFAULT_DOWNLOAD_TTL_SECONDS = 900
 
 
 class FileTransferStore:
@@ -204,16 +205,18 @@ class FileTransferStore:
         except (TypeError, ValueError):
             max_uses_value = 1
         max_uses_value = max(0, max_uses_value)
+        default_ttl = DEFAULT_DOWNLOAD_TTL_SECONDS if direction == "download" else DEFAULT_TTL_SECONDS
         try:
-            ttl_value = int(ttl_seconds) if ttl_seconds is not None else DEFAULT_TTL_SECONDS
+            ttl_value = int(ttl_seconds) if ttl_seconds is not None else default_ttl
         except (TypeError, ValueError):
-            ttl_value = DEFAULT_TTL_SECONDS
+            ttl_value = default_ttl
         expires_at = 0 if ttl_value <= 0 else time.time() + max(30, ttl_value)
         record = {
             "id": ticket_id,
             "token_hash": hashlib.sha256(token.encode("utf-8")).hexdigest(),
             "token_ciphertext": self._encrypt_token(token),
             "direction": direction,
+            "scope": "directory" if direction == "download" else "upload_ticket",
             "beacon_id": beacon_id,
             "source_ip": source_ip,
             "allowed_ips": allowed,
@@ -796,6 +799,7 @@ class FileManager:
                 "ticket_id": ticket["ticket_id"],
                 "source_artifact_id": artifact_id,
                 "delivery_artifact_id": delivery_artifact.get("artifact_id"),
+                "expected_sha256": str(delivery_artifact.get("sha256") or ""),
                 "compressed": bool(compression),
             },
             risk="R3",

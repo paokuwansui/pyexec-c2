@@ -11,7 +11,9 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.background import BackgroundTask
 
 from .access_log import AccessLog, MAX_BODY_CAPTURE, build_access_entry
@@ -56,7 +58,10 @@ class DataPlaneAccessMiddleware:
         body_truncated = False
         replay: deque = deque()
         wrapped_receive = receive
-        if method in self.CAPTURE_METHODS:
+        # Upload bodies are file contents, not request metadata. Never copy
+        # them into the plaintext access-log preview.
+        capture_body = method in self.CAPTURE_METHODS and not path.startswith("/u/")
+        if capture_body:
             more = True
             while more and len(body_raw) < MAX_BODY_CAPTURE:
                 message = await receive()
@@ -123,9 +128,38 @@ class DataPlaneAccessMiddleware:
                 pass
 
 
+class StrictDataPlaneMethodMiddleware:
+    """Return empty 401 for methods no data-plane endpoint ever accepts."""
+
+    ALLOWED = {"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"}
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and str(scope.get("method") or "").upper() not in self.ALLOWED:
+            await send({"type": "http.response.start", "status": 401, "headers": [(b"content-length", b"0")]})
+            await send({"type": "http.response.body", "body": b""})
+            return
+        await self.app(scope, receive, send)
+
+
 def create_payload_app(runtime_dir: Path) -> FastAPI:
     app = FastAPI(title="PyExec2 Payload Delivery", docs_url=None, redoc_url=None, openapi_url=None)
     app.router.redirect_slashes = False
+
+    @app.exception_handler(StarletteHTTPException)
+    async def data_plane_http_exception(request: Request, exc: StarletteHTTPException):
+        return Response(status_code=401, content=b"", headers={"Content-Length": "0"})
+
+    @app.exception_handler(RequestValidationError)
+    async def data_plane_validation_exception(request: Request, exc: RequestValidationError):
+        return Response(status_code=401, content=b"", headers={"Content-Length": "0"})
+
+    @app.exception_handler(Exception)
+    async def data_plane_unhandled_exception(request: Request, exc: Exception):
+        return Response(status_code=401, content=b"", headers={"Content-Length": "0"})
+
     payload_dirs = [runtime_dir / "active_payloads", runtime_dir / "onboarding_downloads"]
     at_rest_data_dir = runtime_dir.parent / "data"
     file_store = FileTransferStore(runtime_dir)
@@ -240,6 +274,7 @@ def create_payload_app(runtime_dir: Path) -> FastAPI:
             artifact_id=artifact.get("artifact_id"),
             folder=folder,
             filename=filename,
+            file_name=artifact.get("name"),
             beacon_id=ticket.get("beacon_id"),
         )
         background = None
@@ -332,6 +367,7 @@ def create_payload_app(runtime_dir: Path) -> FastAPI:
                 artifact_id=artifact["artifact_id"],
                 folder=folder,
                 filename=storage_filename,
+                file_name=artifact.get("name"),
                 file_size=total,
                 beacon_id=ticket.get("beacon_id"),
             )
@@ -352,9 +388,10 @@ def create_payload_app(runtime_dir: Path) -> FastAPI:
     @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
     def deny(path: str, request: Request):
         mark(request, "unmatched", reason="route_not_found")
-        return Response(status_code=401)
+        return Response(status_code=401, content=b"", headers={"Content-Length": "0"})
 
     app.add_middleware(DataPlaneAccessMiddleware, access_log=access_log)
+    app.add_middleware(StrictDataPlaneMethodMiddleware)
     return app
 
 

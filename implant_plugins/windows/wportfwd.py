@@ -143,6 +143,7 @@ def _handle_client(state, connection_id, client):
     upstream = None
     try:
         upstream = socket.create_connection((state["target_host"], state["target_port"]), timeout=10)
+        upstream.settimeout(None)
         with state["lock"]:
             if state["stop"].is_set():
                 return

@@ -86,6 +86,8 @@ Content-Type: application/json
 - listener.show                 查看单个监听器
 - plugin.list                   查看插件；可传 kind/platform
 - plugin.show                   查看插件详情
+- plugin.help                   查看插件中文功能说明、参数和示例；参数 query、platform、kind
+- ui.snapshot                   一次返回仪表盘紧凑快照（Web 前端定时刷新使用，减少多次 action 请求）
 - group.list                    查看 Beacon 分组
 - auto.global.get               查看全舰队自动命令
 - payload.list                  查看活动载荷
@@ -116,9 +118,8 @@ Content-Type: application/json
 - group.create / group.update / group.delete
 - group.batch_dispatch          参数 group_id, tasks
 - auto.global.set               设置所有 Beacon 上线时执行的全局自动命令
-- payload.generate              参数 listener_id, name, settings...
-- payload.generate_registration 生成注册载荷；max_instances 为 1..4294967295
-- payload.generate_onetime      生成一次性身份载荷
+- payload.generate_registration 生成注册载荷（双阶段注册/校验/领取正式载荷）；max_instances 为 1..4294967295
+- payload.generate_onetime      生成一次性载荷（固定 beacon_id/token；单次请求领取正式载荷；同身份存活时重复进程自动退出）
 - payload.revoke / payload.rotate / payload.ttl / payload.obfuscate
 - onboard.rules.add / update / delete
 - file.artifact.delete          删除服务端文件
@@ -279,7 +280,7 @@ Content-Type: application/json
 - 文件上传使用 file.upload_chunk，每次建议 8KB 数据。
 - 单次 task 下发载荷有 20KB transport 限制。
 - 大型文件不要放在单次 task args 中，使用分片。
-- payload.generate 生成的载荷只在活动载荷注册表中保留。
+- payload.generate_registration / payload.generate_onetime 生成的载荷只在活动载荷注册表中保留。
 - {{SERVER_URL}}/p/<payload-token> 是载荷下载 URL，不是 AI 控制 API。
 - 数据面 /p、/u、/d 的行为和访问记录可通过 data_plane.get、data_plane.access_logs 查看。
 
@@ -403,6 +404,22 @@ async function action(name, args = {}) {
   return data.data
 }
 
+const PYTHON_DRAFT_PREFIX = 'pyexec_python_draft_v1:'
+const DEFAULT_PYTHON_SCRIPT = "import os\n\nprint('hello from', os.getcwd())\n"
+
+function loadPythonDraft(beaconId) {
+  try {
+    const raw = localStorage.getItem(PYTHON_DRAFT_PREFIX + beaconId)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed.script === 'string') {
+        return { name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name : 'script', script: parsed.script }
+      }
+    }
+  } catch { /* ignore unavailable storage or malformed draft */ }
+  return { name: 'script', script: DEFAULT_PYTHON_SCRIPT }
+}
+
 function PythonEditor({ value, onChange, className = '', height = '600px' }) {
   return <div className={`code-editor ${className}`}>
     <CodeMirror
@@ -494,6 +511,35 @@ function ConfigGate({ children }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   useEffect(() => {
+    const nativeFetch = window.fetch.bind(window)
+    const gatePrefix = () => {
+      const segment = window.location.pathname.split('/').filter(Boolean)[0] || ''
+      return segment ? `/${segment}` : ''
+    }
+    const rewriteUrl = (input) => {
+      const prefix = gatePrefix()
+      if (!prefix) return input
+      if (typeof input === 'string' && input.startsWith('/api/')) return `${prefix}${input}`
+      if (input instanceof URL && input.origin === window.location.origin && input.pathname.startsWith('/api/')) {
+        return new URL(`${prefix}${input.pathname}${input.search}${input.hash}`, input.origin)
+      }
+      return input
+    }
+    const wrappedFetch = async (input, init) => {
+      const target = rewriteUrl(input)
+      const response = await nativeFetch(target, init)
+      if (response.status === 401) {
+        sessionStorage.removeItem('pyexec_token')
+        setConnected(false)
+        setToken('')
+        setError('认证已失效：Token 或 Web 路径已更新，请使用最新 Web URL 和新 Token 重新连接。')
+      }
+      return response
+    }
+    window.fetch = wrappedFetch
+    return () => { window.fetch = nativeFetch }
+  }, [])
+  useEffect(() => {
     fetch('/api/config').then(r => r.json()).then(c => {
       const parsed = splitServer(c.server)
       setScheme(parsed.scheme); setHost(parsed.host); setPort(parsed.port)
@@ -511,14 +557,17 @@ function ConfigGate({ children }) {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ server, token }),
       })
-      const result = await check.json()
+      const result = await check.json().catch(() => ({}))
+      if (check.status === 401) throw new Error('Token 无效或认证失败')
+      if (!check.ok) throw new Error(result.error || `连接失败：HTTP ${check.status}`)
       if (!result.ok) throw new Error(result.error || '连接失败')
       const saved = await fetch('/api/config', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Client-Key': token },
         body: JSON.stringify({ server, token }),
       })
-      const savedResult = await saved.json()
-      if (!savedResult.ok) throw new Error(savedResult.error || '本地配置保存失败')
+      const savedResult = await saved.json().catch(() => ({}))
+      if (saved.status === 401) throw new Error('本地配置保存失败：Token 校验未通过')
+      if (!saved.ok || !savedResult.ok) throw new Error(savedResult.error || `本地配置保存失败：HTTP ${saved.status}`)
       sessionStorage.setItem('pyexec_token', token)
       setConnected(true)
     } catch (err) { setError(err.message) } finally { setBusy(false) }
@@ -544,13 +593,14 @@ function ConfigGate({ children }) {
   </div>
 }
 
-function CockpitHud({ beacons, tasks, listeners, approvals, status }) {
+function CockpitHud({ beacons, taskSummary, listeners, approvalSummary, status }) {
   const online = beacons.filter(b => b.status === 'online').length
-  const activeTasks = tasks.filter(t => t.status === 'queued' || t.status === 'dispatched').length
+  const activeTasks = Number(taskSummary?.active || 0)
+  const totalTasks = Number(taskSummary?.total || 0)
   const listening = listeners.filter(l => l.status === 'listening').length
-  const pending = (approvals || []).filter(a => a.status === 'pending').length
+  const pending = Number(approvalSummary?.pending || 0)
   const fleetPct = beacons.length ? Math.round(online / beacons.length * 100) : 0
-  const taskPct = tasks.length ? Math.round(activeTasks / tasks.length * 100) : 0
+  const taskPct = totalTasks ? Math.round(activeTasks / totalTasks * 100) : 0
   const listenerPct = listeners.length ? Math.round(listening / listeners.length * 100) : 0
   return <section className="cockpit-hud">
     <div className="radar-module">
@@ -571,7 +621,7 @@ function CockpitHud({ beacons, tasks, listeners, approvals, status }) {
   </section>
 }
 
-function Overview({ status, beacons, groups, globalAuto, tasks, listeners, approvals, openBeacon, refresh }) {
+function Overview({ status, beacons, groups, globalAuto, taskSummary, listeners, approvalSummary, openBeacon, refresh }) {
   const [showStashed, setShowStashed] = useState(false)
   const [dragBeaconId, setDragBeaconId] = useState('')
   const [dragOverBeaconId, setDragOverBeaconId] = useState('')
@@ -611,7 +661,7 @@ function Overview({ status, beacons, groups, globalAuto, tasks, listeners, appro
     const page = pageRef.current
     if (!page) return
     if (Math.abs(page.scrollTop - pageScrollRef.current) > 1) page.scrollTop = pageScrollRef.current
-  }, [beacons, groups, globalAuto, tasks, listeners, approvals, status])
+  }, [beacons, groups, globalAuto, taskSummary, listeners, approvalSummary, status])
   const onPageScroll = (event) => { pageScrollRef.current = event.currentTarget.scrollTop }
 
   const loadGroupEditor = (group) => {
@@ -737,11 +787,11 @@ function Overview({ status, beacons, groups, globalAuto, tasks, listeners, appro
 
   return <div className="page" ref={pageRef} onScroll={onPageScroll}>
     <header className="page-head"><div><div className="eyebrow">BEACON FLEET / LOCAL CLIENT</div><h1>Beacon<span>_</span></h1><p>Beacon 舰队总控 · 心跳遥测 · 监听与载荷部署 · 插件化远程执行</p></div><button className="ghost" onClick={refresh}>刷新状态</button></header>
-    <CockpitHud beacons={beacons} tasks={tasks} listeners={listeners} approvals={approvals} status={status} />
+    <CockpitHud beacons={beacons} taskSummary={taskSummary} listeners={listeners} approvalSummary={approvalSummary} status={status} />
     <div className="metric-row">
       <div className="metric"><span>Beacon</span><strong>{visibleBeacons.length}</strong><small>{visibleBeacons.filter(b => b.status === 'online').length} online · {stashedBeacons.length} 收纳</small></div>
       <div className="metric"><span>监听器</span><strong>{status?.listeners ?? 0}</strong><small>协议插件</small></div>
-      <div className="metric"><span>任务</span><strong>{tasks.length}</strong><small>{tasks.filter(t => t.status === 'queued' || t.status === 'dispatched').length} active</small></div>
+      <div className="metric"><span>任务</span><strong>{Number(taskSummary?.total || 0)}</strong><small>{Number(taskSummary?.active || 0)} active</small></div>
       <div className="metric"><span>审批模式</span><strong className="small-value">{status?.approval_mode === 'per_action' ? '逐条审批' : '全部放行'}</strong><small>审计开启</small></div>
     </div>
     {fleetMsg && <Banner text={fleetMsg} />}
@@ -827,6 +877,7 @@ function Deployment({ protocols, listeners, refresh }) {
 function Listeners({ protocols, listeners, refresh, embedded = false }) {
   const [confirm, confirmModal] = useConfirm()
   const [form, setForm] = useState({ protocol: 'udp', host: '0.0.0.0', port: 19000, public_host: '', dns_domain: '', dns_resolver: '', dns_resolver_port: 53 })
+  const [tlsCn, setTlsCn] = useState('localhost')
   const [msg, setMsg] = useState('')
   const create = async (e) => {
     e.preventDefault()
@@ -835,8 +886,8 @@ function Listeners({ protocols, listeners, refresh, embedded = false }) {
   const generateTls = async () => {
     setMsg('')
     try {
-      const result = await action('tls.self_signed', { common_name: 'localhost' })
-      setMsg(`HTTPS 证书已生成 · ${result.cert} · SHA256 ${String(result.fingerprint_sha256 || '').slice(0, 16)}…`)
+      const result = await action('tls.self_signed', { common_name: tlsCn.trim() || 'localhost' })
+      setMsg(`HTTPS CA+叶证书已生成 · CA ${result.ca_cert || ''} · 叶 ${result.cert || ''} · SHA256 ${String(result.fingerprint_sha256 || '').slice(0, 16)}…`)
     } catch (err) { setMsg(err.message) }
   }
 
@@ -855,7 +906,8 @@ function Listeners({ protocols, listeners, refresh, embedded = false }) {
         <label>绑定端口<input type="number" value={form.port} onChange={e => setForm({ ...form, port: e.target.value })} /></label>
         <label>公网 / 回连地址<input value={form.public_host} onChange={e => setForm({ ...form, public_host: e.target.value })} placeholder="留空自动检测本机 IP" /></label>
         {form.protocol === 'dns' && <><label>DNS 域名<input value={form.dns_domain} onChange={e => setForm({ ...form, dns_domain: e.target.value })} placeholder="例如 tunnel.example.com" /></label><label>客户端 DNS 解析器（可选）<input value={form.dns_resolver} onChange={e => setForm({ ...form, dns_resolver: e.target.value })} placeholder="留空使用系统 resolv.conf" /></label><label>DNS 解析器端口<input type="number" value={form.dns_resolver_port} onChange={e => setForm({ ...form, dns_resolver_port: e.target.value })} /></label></>}
-        <div className="quick-buttons"><button className="primary">创建监听器</button><button type="button" className="ghost" onClick={generateTls}>生成 HTTPS 自签名证书</button></div>
+        <label>HTTPS 证书 CN / 域名（可选）<input value={tlsCn} onChange={e => setTlsCn(e.target.value)} placeholder="localhost 或 listener.example.com" /></label>
+        <div className="quick-buttons"><button className="primary">创建监听器</button><button type="button" className="ghost" onClick={generateTls}>生成 HTTPS CA+叶证书</button></div>
       </form>
     </Panel>
     <Panel title="已创建监听器" eyebrow="ACTIVE">
@@ -967,25 +1019,44 @@ function Payloads({ listeners, embedded = false }) {
   const [connectHost, setConnectHost] = useState('')
   const [opts, setOpts] = useState({ fast_interval: 5, slow_interval: 30, finish_delay: 5, jitter: 0.2, max_concurrent_tasks: 8, fallback_after_seconds: 300 })
   const [generated, setGenerated] = useState(null)
+  const [activePayloads, setActivePayloads] = useState([])
+  const [lifecycleTtl, setLifecycleTtl] = useState(900)
   const [obfBusy, setObfBusy] = useState('')
+  const [lifecycleBusy, setLifecycleBusy] = useState('')
   const [msg, setMsg] = useState('')
   const [dataPlane, setDataPlane] = useState({ status: 'stopped', public_url: '', error: '' })
   const loadDataPlane = useCallback(async () => {
     try { setDataPlane(await action('data_plane.get')) } catch { /* status is also checked by the server */ }
   }, [])
-  useEffect(() => { loadDataPlane(); const id = setInterval(loadDataPlane, 4000); return () => clearInterval(id) }, [loadDataPlane])
+  const loadActive = useCallback(async () => {
+    try { setActivePayloads(await action('payload.list') || []) } catch { /* keep previous list on transient errors */ }
+  }, [])
+  useEffect(() => {
+    loadDataPlane()
+    loadActive()
+    const id = setInterval(() => { if (isDocumentVisible()) { loadDataPlane(); loadActive() } }, 8000)
+    return () => clearInterval(id)
+  }, [loadDataPlane, loadActive])
   useEffect(() => { if (!listenerId && listeners[0]) setListenerId(listeners[0].id) }, [listeners, listenerId])
+  const typeLabel = (value) => value === 'registration' ? '注册载荷' : value === 'onetime' ? '一次性载荷' : '阶段二载荷'
+  const formatExpiry = (value) => Number(value || 0) > 0 ? new Date(Number(value) * 1000).toLocaleString() : '无限'
+  const chooseType = (value) => {
+    setPayloadType(value)
+    setName(typeLabel(value))
+  }
   const generate = async (e) => {
     e.preventDefault()
     if (dataPlane.status !== 'listening') { setMsg('数据面监听服务未开启，请先在文件管理最下方开启监听'); return }
+    setLifecycleBusy('generate'); setMsg('')
     try {
       const base = { name, ttl_seconds: Number(ttlSeconds || 0), public_host: connectHost.trim(), public_url: dataPlane.public_url || `http://${window.location.hostname}:${dataPlane.port || 61325}`, ...opts }
       let p
       if (payloadType === 'registration') p = await action('payload.generate_registration', { ...base, listener_id: listenerId, max_instances: Number(maxInstances || 3) })
       else p = await action('payload.generate_onetime', { ...base, listener_id: listenerId })
       setGenerated(p)
-      setMsg(payloadType === 'registration' ? '注册载荷已生成；目标首次运行会进行身份注册和上线校验。' : '一次性身份载荷已生成；身份牌只能成功上线一次。')
-    } catch (err) { setMsg(err.message) }
+      setMsg(payloadType === 'registration' ? '注册载荷已生成；目标首次运行会进行身份注册、探针校验和上线。' : '一次性载荷已生成；固定身份，单次领取正式载荷，同身份存活时后续进程自动退出。')
+      await loadActive()
+    } catch (err) { setMsg(err.message) } finally { setLifecycleBusy('') }
   }
   const toggleObfuscation = async (method) => {
     if (!generated || obfBusy) return
@@ -994,14 +1065,50 @@ function Payloads({ listeners, embedded = false }) {
     try {
       const updated = await action('payload.obfuscate', { payload_id: generated.id, method, enabled: !currentlyEnabled })
       setGenerated(updated)
+      await loadActive()
       const labels = { direct_echo: '直接 Echo', short_downloader: '短 Python 下载器', curl: 'Curl 下载执行' }
       setMsg(`${labels[method] || method}：${!currentlyEnabled ? '已开启独立混淆模式' : '已恢复原始命令'}`)
     } catch (err) { setMsg(err.message) } finally { setObfBusy('') }
   }
-  const body = <div className="two-col narrow-left">
+  const showPayload = async (item) => {
+    try { setGenerated(await action('payload.show', { payload_id: item.id })) } catch { setGenerated(item) }
+  }
+  const rotateCurrent = async (payloadId = generated?.id) => {
+    if (!payloadId || lifecycleBusy) return
+    if (typeof window !== 'undefined' && !window.confirm('确认轮换该载荷的密钥与投递命令？已下载的旧载荷需要重新下载。')) return
+    setLifecycleBusy('rotate'); setMsg('')
+    try {
+      const updated = await action('payload.rotate', { payload_id: payloadId })
+      setGenerated(updated)
+      await loadActive()
+      setMsg('载荷已轮换：DH 与投递命令已刷新，旧载荷副本需重新下载；一次性载荷保持固定 beacon_id/token。')
+    } catch (err) { setMsg(err.message) } finally { setLifecycleBusy('') }
+  }
+  const applyTtlCurrent = async (payloadId = generated?.id) => {
+    if (!payloadId || lifecycleBusy) return
+    setLifecycleBusy('ttl'); setMsg('')
+    try {
+      const updated = await action('payload.ttl', { payload_id: payloadId, ttl_seconds: Number(lifecycleTtl || 0) })
+      setGenerated(prev => prev && prev.id === payloadId ? { ...prev, ...updated } : prev)
+      await loadActive()
+      setMsg(`Payload TTL 已更新为 ${Number(lifecycleTtl || 0) > 0 ? `${lifecycleTtl} 秒` : '无限'}。`)
+    } catch (err) { setMsg(err.message) } finally { setLifecycleBusy('') }
+  }
+  const revokeCurrent = async (payloadId = generated?.id) => {
+    if (!payloadId || lifecycleBusy) return
+    if (typeof window !== 'undefined' && !window.confirm('确认撤销该载荷？撤销后 /p 下载与 Beacon poll 立即失效。')) return
+    setLifecycleBusy('revoke'); setMsg('')
+    try {
+      await action('payload.revoke', { payload_id: payloadId })
+      if (generated?.id === payloadId) setGenerated(null)
+      await loadActive()
+      setMsg('载荷已撤销，关联载荷/部署/下载记录已同步失效。')
+    } catch (err) { setMsg(err.message) } finally { setLifecycleBusy('') }
+  }
+  const body = <><div className="two-col narrow-left">
     <Panel title="生成载荷" eyebrow="BUILD">
       <form className="form" onSubmit={generate}>
-        <label>载荷类型<select value={payloadType} onChange={e => { setPayloadType(e.target.value); setName(e.target.value === 'registration' ? '注册载荷' : '一次性身份载荷') }}><option value="registration">注册载荷（动态身份）</option><option value="onetime">一次性身份载荷（只能上线一次）</option></select></label>
+        <label>载荷类型<select value={payloadType} onChange={e => chooseType(e.target.value)}><option value="registration">注册载荷（动态身份）</option><option value="onetime">一次性载荷（固定身份、单实例保活）</option></select></label>
         <label>正式载荷监听器<select value={listenerId} onChange={e => setListenerId(e.target.value)}>{listeners.map(l => <option value={l.id} key={l.id}>{l.protocol} / {l.public_host}:{l.port}</option>)}</select></label>
         {payloadType === 'registration' && <><label>最多注册实例数<input type="number" min="1" max="4294967295" value={maxInstances} onChange={e => setMaxInstances(e.target.value)} /></label><div className="hint">填写 1 到 4294967295 的正整数，不再提供无限注册选项。</div></>}
         <label>名称<input value={name} onChange={e => setName(e.target.value)} /></label>
@@ -1016,18 +1123,35 @@ function Payloads({ listeners, embedded = false }) {
           <label title="升级协议后持续断联超过该时间，自动回退到升级前的协议">断联回退(s)<input type="number" step="1" min="5" value={opts.fallback_after_seconds} onChange={e => setOpts({ ...opts, fallback_after_seconds: e.target.value })} /></label>
         </div>
         <div className={`hint ${dataPlane.status === 'listening' ? '' : 'warn'}`}>数据面：{String(dataPlane.status || 'stopped').toUpperCase()}{dataPlane.public_url ? ` · ${dataPlane.public_url}` : ''}。载荷下载 /p、文件上传 /u、文件下载 /d 共用此端口；未开启时不能生成载荷。</div>
-        <button className="primary" disabled={!listenerId || dataPlane.status !== 'listening'}>{payloadType === 'registration' ? '生成注册载荷' : '生成一次性身份载荷'}</button>
+        <button className="primary" disabled={!listenerId || dataPlane.status !== 'listening' || !!lifecycleBusy}>{lifecycleBusy === 'generate' ? '生成中…' : `生成${typeLabel(payloadType)}`}</button>
       </form>
     </Panel>
     <Panel title={generated ? generated.name : '投递方式'} eyebrow="DELIVERY">
-      {!generated ? <div className="empty">生成载荷后在此显示投递方式。历史载荷不会出现在列表中。</div> : <div className="delivery">
-        <div className="meta-grid"><div><span>Beacon</span><code>{generated.beacon_id}</code></div><div><span>协议</span><strong>{generated.protocol}</strong></div><div><span>大小</span><strong>{generated.size} B</strong></div><div><span>混淆状态</span><strong>已混淆 {Object.values(generated.obfuscated_methods || {}).filter(Boolean).length}/3 种投递</strong></div><div><span>下载</span><a className="link" href={generated.download_url}>payload.py</a></div><div><span>快端 / 慢端</span><strong>{generated.settings?.fast_interval}s / {generated.settings?.slow_interval}s</strong></div><div><span>抖动 / 聚合</span><strong>{generated.settings?.jitter} / {generated.settings?.finish_delay}s</strong></div><div><span>最大并发</span><strong>{generated.settings?.max_concurrent_tasks}</strong></div></div>
+      {!generated ? <div className="empty">生成载荷或点击下方活动载荷后可在此查看投递命令、轮换、更新 TTL 与撤销。</div> : <div className="delivery">
+        <div className="meta-grid"><div><span>Payload ID</span><code>{generated.id}</code></div><div><span>Beacon</span><code>{generated.beacon_id || '—'}</code></div><div><span>协议</span><strong>{generated.protocol}</strong></div><div><span>过期时间</span><strong>{formatExpiry(generated.expires_at)}</strong></div><div><span>大小</span><strong>{generated.size} B</strong></div><div><span>混淆状态</span><strong>已混淆 {Object.values(generated.obfuscated_methods || {}).filter(Boolean).length}/3 种投递</strong></div><div><span>下载</span><a className="link" href={generated.download_url}>payload.py</a></div><div><span>快端 / 慢端</span><strong>{generated.settings?.fast_interval}s / {generated.settings?.slow_interval}s</strong></div><div><span>抖动 / 聚合</span><strong>{generated.settings?.jitter} / {generated.settings?.finish_delay}s</strong></div><div><span>最大并发</span><strong>{generated.settings?.max_concurrent_tasks}</strong></div></div>
+        <div className="form payload-lifecycle-row">
+          <label>新 TTL(秒，0=无限)<input type="number" min="0" value={lifecycleTtl} onChange={e => setLifecycleTtl(e.target.value)} /></label>
+          <div className="quick-buttons"><button className="ghost" onClick={() => applyTtlCurrent(generated.id)} disabled={!!lifecycleBusy}>{lifecycleBusy === 'ttl' ? '应用中…' : '更新 TTL'}</button><button className="ghost" onClick={() => rotateCurrent(generated.id)} disabled={!!lifecycleBusy}>{lifecycleBusy === 'rotate' ? '轮换中…' : '轮换密钥/投递'}</button><button className="ghost danger" onClick={() => revokeCurrent(generated.id)} disabled={!!lifecycleBusy}>{lifecycleBusy === 'revoke' ? '撤销中…' : '撤销载荷'}</button></div>
+        </div>
         {['direct_echo', 'short_downloader', 'curl'].map(k => { const rowObf = !!generated.obfuscated_methods?.[k]; return <div className={`delivery-box ${rowObf ? 'obfuscated' : ''}`} key={k}><div className="subhead"><span>{k === 'direct_echo' ? '直接 Echo' : k === 'curl' ? 'Curl 下载执行' : '短 Python 下载器'}</span><div className="quick-buttons"><button className={rowObf ? 'link danger' : 'link'} onClick={() => toggleObfuscation(k)} disabled={!!obfBusy} title="只对当前投递方式切换随机 XOR + zlib + Base64 混淆，不影响另外两种投递命令">{obfBusy === k ? '处理中…' : rowObf ? '关闭混淆' : '混淆模式'}</button><CopyButton text={generated.methods?.[k] || ''}>复制命令</CopyButton></div></div><pre>{generated.methods?.[k]}</pre></div> })}
       </div>}
     </Panel>
   </div>
-  if (embedded) return <section className="overview-module"><div className="overview-module-head"><div><div className="eyebrow">SINGLE STAGE PAYLOAD</div><h2>载荷工坊</h2></div></div>{msg && <Banner text={msg} />}{body}</section>
-  return <div className="page"><header className="page-head"><div><div className="eyebrow">SINGLE STAGE PAYLOAD</div><h1>载荷工坊</h1><p>先监听器，后载荷。载荷不保存历史；服务端重启后需重新生成。</p></div></header>{msg && <Banner text={msg} />}{body}</div>
+  <div className="file-section-gap" />
+  <Panel title="活动载荷" eyebrow={`ACTIVE PAYLOADS / ${activePayloads.length}`} right={<button className="ghost" onClick={loadActive}>刷新</button>}>
+    <div className="payload-active-list">
+      {activePayloads.map(item => <div className="payload-active-row" key={`${item.id}:${item.token || ''}`}>
+        <div><strong>{item.name || '未命名载荷'}</strong><small>{typeLabel(item.payload_type || 'stage2')} · {item.protocol || '—'} · {item.id}</small></div>
+        <code>{String(item.token || '').slice(0, 10)}{item.token ? '…' : ''}</code>
+        <span className="micro">TTL: {formatExpiry(item.expires_at)}</span>
+        <div className="quick-buttons"><button className="link" onClick={() => showPayload(item)}>查看</button><button className="link" onClick={() => rotateCurrent(item.id)} disabled={!!lifecycleBusy}>轮换</button><button className="link danger" onClick={() => revokeCurrent(item.id)} disabled={!!lifecycleBusy}>撤销</button></div>
+      </div>)}
+      {!activePayloads.length && <div className="empty">当前没有活动载荷。注册载荷和一次性载荷都会出现在这里；重启服务或撤销/过期后会清空。</div>}
+    </div>
+  </Panel>
+  </>
+  if (embedded) return <section className="overview-module"><div className="overview-module-head"><div><div className="eyebrow">PAYLOAD WORKSHOP</div><h2>载荷工坊</h2></div></div>{msg && <Banner text={msg} />}{body}</section>
+  return <div className="page"><header className="page-head"><div><div className="eyebrow">PAYLOAD WORKSHOP</div><h1>载荷工坊</h1><p>支持注册载荷与一次性载荷的生成、活动列表、查看、轮换、TTL 与撤销。</p></div></header>{msg && <Banner text={msg} />}{body}</div>
 }
 
 function parseCommandLine(line) {
@@ -1078,7 +1202,7 @@ function commandArgs(cmdline, defaultPath) {
     args.command = rawRest
     return { cmd, args }
   }
-  if (cmd === 'python') {
+  if (cmd === 'python' || cmd === 'lpython' || cmd === 'wpython') {
     args.code = rawRest
     return { cmd, args }
   }
@@ -1179,13 +1303,18 @@ function commandArgs(cmdline, defaultPath) {
     args.path = rest[1] || ''
     return { cmd, args }
   }
-  const windowsPathCommands = {
+  const pathAliases = {
+    lcd: 'cd', lls: 'ls', lcat: 'cat', lpwd: 'pwd', lmkdir: 'mkdir', lrm: 'rm',
+    ltail: 'tail', ltee: 'tee', ldd: 'dd', ldf: 'df', lfree: 'free', luname: 'uname',
+    lsysinfo: 'sysinfo', lps: 'ps', lnetstat: 'netstat', lwhoami: 'whoami', lenv: 'env',
     wcd: 'cd', wls: 'ls', wcat: 'cat', wpwd: 'pwd', wmkdir: 'mkdir', wrm: 'rm',
-    wtail: 'tail', wtee: 'tee', wdd: 'dd', wdf: 'df', wfree: 'free',
+    wtail: 'tail', wtee: 'tee', wdd: 'dd', wdf: 'df', wfree: 'free', wuname: 'uname',
     wsysinfo: 'sysinfo', wps: 'ps', wnetstat: 'netstat', wwhoami: 'whoami', wenv: 'env',
   }
-  const pathCommand = windowsPathCommands[cmd] || cmd
-  if (['cd', 'ls', 'cat', 'pwd', 'mkdir', 'rm', 'tail', 'tee', 'dd', 'df', 'free', 'sysinfo', 'ps', 'netstat', 'whoami', 'env'].includes(pathCommand)) {
+  const noPathCommands = new Set(['pwd', 'uname', 'free', 'sysinfo', 'ps', 'netstat', 'whoami', 'env', 'users'])
+  const pathCommand = pathAliases[cmd] || cmd
+  if (['cd', 'ls', 'cat', 'pwd', 'mkdir', 'rm', 'tail', 'tee', 'dd', 'df', 'uname', 'free', 'sysinfo', 'ps', 'netstat', 'whoami', 'env', 'users'].includes(pathCommand)) {
+    if (noPathCommands.has(pathCommand)) return { cmd, args }
     const flags = rest.filter(token => token.startsWith('-'))
     let positional = rest.filter(token => !token.startsWith('-'))
     if (pathCommand === 'dd') {
@@ -1202,6 +1331,12 @@ function commandArgs(cmdline, defaultPath) {
       }
       args.lines = lines || 20
       args.path = positional[0] || defaultPath
+    } else if (pathCommand === 'rm') {
+      // Never invent a default target for destructive rm; the plugin also
+      // rejects blank paths, cwd, root, and home.
+      args.path = positional[0] || ''
+    } else if (pathCommand === 'df') {
+      args.path = positional[0] || '/'
     } else {
       args.path = positional[0] || defaultPath
     }
@@ -1225,10 +1360,9 @@ function commandArgs(cmdline, defaultPath) {
     args.ignore_case = rest.includes('-i')
     return { cmd, args }
   }
-  if (cmd === 'ldf') { args.path = rest[0] || '/'; return { cmd, args } }
-  if (cmd === 'lkill' || cmd === 'wkill') { args.pid = Number(rest[0] || 0); return { cmd, args } }
-  if (cmd === 'ping') { args.host = rest[0] || ''; if (rest[1]) args.ports = rest[1].split(',').map(Number); return { cmd, args } }
-  if (cmd === 'nmap') { args.host = rest[0] || ''; args.ports = rest[1] || '1-1024'; args.timeout = Number(rest[2] || 0.5); return { cmd, args } }
+  if (cmd === 'kill' || cmd === 'lkill' || cmd === 'wkill') { args.pid = Number(rest[0] || 0); return { cmd, args } }
+  if (cmd === 'ping' || cmd === 'lping' || cmd === 'wping') { args.host = rest[0] || ''; if (rest[1]) args.ports = rest[1].split(',').map(Number); return { cmd, args } }
+  if (cmd === 'nmap' || cmd === 'lnmap' || cmd === 'wnmap') { args.host = rest[0] || ''; args.ports = rest[1] || '1-1024'; args.timeout = Number(rest[2] || 0.5); return { cmd, args } }
   if (rest.length) args.path = rest[0]
   return { cmd, args }
 }
@@ -1303,11 +1437,109 @@ function formatTaskOutput(task) {
 }
 
 
+function formatPluginHelp(data, platform = '') {
+  if (!data) return '未获取到帮助信息'
+  if (!data.found) return data.error || '未找到对应的插件帮助'
+  if (data.list) {
+    const items = data.items || []
+    const builtins = data.builtins || []
+    const lines = [
+      `插件中文帮助 · ${String(platform || data.platform || '全部').toUpperCase()} · 共 ${items.length} 项`,
+      '帮助内容保存在服务端，仅本地展示，不会下发到 Beacon。',
+      '',
+      '输入 help <插件名或命令> 查看详细说明，例如：help lls / help ls / help portfwd / help onboard_cpu',
+      '',
+      '--- 插件列表 ---',
+    ]
+    for (const item of items) {
+      const cmd = (item.commands || []).join(', ') || item.name
+      lines.push(`${cmd}  —  ${item.display_name || item.name}`)
+      if (item.summary) lines.push(`  ${item.summary}`)
+    }
+    if (builtins.length) {
+      lines.push('', '--- 终端内置命令 ---')
+      for (const item of builtins) {
+        lines.push(`${(item.commands || [item.name]).join(', ')}  —  ${item.summary || item.display_name}`)
+      }
+    }
+    return lines.join('\n')
+  }
+  if (!data.item) {
+    const matches = data.matches || []
+    const lines = [`“${data.query || ''}”匹配到多个插件，请使用更精确的名称：`, '']
+    for (const item of matches) {
+      const cmd = (item.commands || []).join(', ') || item.name
+      lines.push(`${cmd}  ${item.display_name || item.name}  [${item.kind}/${item.name}]`)
+      if (item.summary) lines.push(`  ${item.summary}`)
+    }
+    lines.push('', '例如：help lls、help wls、help portfwd、help onboard_cpu')
+    return lines.join('\n')
+  }
+  const item = data.item
+  const commands = (item.commands || []).join(', ') || item.name
+  const aliases = (item.aliases || []).filter(alias => alias !== item.name && !(item.commands || []).includes(alias))
+  const lines = [
+    `【${item.display_name || item.name}】`,
+    `插件：${item.kind}/${item.name}`,
+    `命令：${commands}${aliases.length ? `（终端可简写：${aliases.join(', ')}）` : ''}`,
+    `平台：${item.platform || 'all'} · 风险：${item.risk || '—'}`,
+    '帮助来源：服务端本地帮助目录（不会下发到 Beacon）',
+    '',
+    '功能说明：',
+    item.summary || '—',
+    '',
+    '用法：',
+    item.usage || '—',
+  ]
+  if (item.args?.length) {
+    lines.push('', '参数：')
+    for (const arg of item.args) {
+      lines.push(`  ${arg.name}${arg.required ? '（必填）' : '（可选）'}：${arg.description}`)
+    }
+  }
+  if (item.examples?.length) {
+    lines.push('', '示例：')
+    for (const example of item.examples) lines.push(`  ${example}`)
+  }
+  if (item.notes) lines.push('', `注意：${item.notes}`)
+  const otherMatches = (data.matches || []).filter(match => !(match.kind === item.kind && match.name === item.name))
+  if (otherMatches.length) {
+    lines.push('', '其他相近匹配：')
+    for (const match of otherMatches.slice(0, 6)) {
+      const cmd = (match.commands || []).join(', ') || match.name
+      lines.push(`  ${cmd}  ${match.display_name || match.name}  [${match.kind}/${match.name}]`)
+    }
+  }
+  return lines.join('\n')
+}
+
+function formatTransferBytes(value) {
+  const n = Math.max(0, Number(value || 0))
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(2)} GB`
+  if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(2)} MB`
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${n} B`
+}
+
+function transferChannelToken(item) {
+  const match = String(item?.path || '').match(/^\/(?:u|d)\/([A-Za-z0-9_-]{8,})/)
+  if (!match) return '—'
+  const token = match[1]
+  return `${token.slice(0, 6)}…${token.slice(-4)}`
+}
+
+function isDocumentVisible() {
+  return typeof document === 'undefined' || !document.hidden
+}
+
 async function waitTask(taskId, onUpdate) {
   let current = null
   let lastStatus = ''
-  for (let i = 0; i < 600; i++) {
-    await new Promise(r => setTimeout(r, 500))
+  const deadline = Date.now() + 300000
+  while (Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, 1000))
+    // Pause task polling while the browser tab is hidden; continue when visible.
+    if (!isDocumentVisible()) continue
     current = await action('task.show', { task_id: taskId })
     if (current.status !== lastStatus) {
       lastStatus = current.status
@@ -1428,22 +1660,34 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
   currentPathRef.current = path
   selectedFileRef.current = selectedFile
   const [parallelTaskCount, setParallelTaskCount] = useState(0)
-  const [pyName, setPyName] = useState('script')
-  const [pyScript, setPyScript] = useState("import os\n\nprint('hello from', os.getcwd())\n")
+  const initialPythonDraft = useRef(loadPythonDraft(beacon.id))
+  const [pyName, setPyName] = useState(initialPythonDraft.current.name)
+  const [pyScript, setPyScript] = useState(initialPythonDraft.current.script)
   const [templates, setTemplates] = useState([])
   const [templateName, setTemplateName] = useState('')
   const [templateMsg, setTemplateMsg] = useState('')
+  useEffect(() => {
+    try {
+      localStorage.setItem(PYTHON_DRAFT_PREFIX + beacon.id, JSON.stringify({ name: pyName, script: pyScript, updated_at: Date.now() }))
+    } catch { /* ignore unavailable storage or quota errors */ }
+  }, [beacon.id, pyName, pyScript])
   const [quickModule, setQuickModule] = useState('system')
-  const [quickParams, setQuickParams] = useState({ path: '', pattern: '*', lines: 20, host: '127.0.0.1', ports: '1-1024', command: 'id', proxyPort: 1080 })
   const [quickDialog, setQuickDialog] = useState(null)
   const [quickSearch, setQuickSearch] = useState('')
   const [quickValues, setQuickValues] = useState({})
   const pluginNames = useMemo(() => {
     const prefix = beacon.platform === 'windows' ? 'w' : 'l'
     const base = plugins.filter(p => p.kind === 'implant' && p.platform === beacon.platform).flatMap(p => p.commands?.length ? p.commands : [p.name]).map(name => name.startsWith(prefix) && name.length > 1 ? name.slice(1) : name)
-    return [...new Set(['proxy start', 'proxy stop', 'proxy info', 'socks start', 'socks stop', 'socks info', ...base])]
+    return [...new Set(['help', 'proxy start', 'proxy stop', 'proxy info', 'socks start', 'socks stop', 'socks info', ...base])]
   }, [plugins, beacon.platform])
-  const suggestions = pluginNames.filter(name => name.toLowerCase().startsWith(input.split(' ')[0].toLowerCase())).slice(0, 10)
+  const suggestions = useMemo(() => {
+    const trimmed = input.trim()
+    if (/^help\s+/i.test(trimmed)) {
+      const query = trimmed.replace(/^help\s+/i, '').toLowerCase()
+      return pluginNames.filter(name => name.toLowerCase().includes(query)).slice(0, 10)
+    }
+    return pluginNames.filter(name => name.toLowerCase().startsWith(trimmed.split(/\s+/)[0].toLowerCase())).slice(0, 10)
+  }, [input, pluginNames])
 
   const localFetch = async (url, options = {}) => {
     const res = await fetch(url, { ...options, headers: { 'X-Client-Key': sessionStorage.getItem('pyexec_token') || '', ...(options.headers || {}) } })
@@ -1457,13 +1701,13 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
   }, [])
   const loadTaskHistory = useCallback(async () => {
     try {
-      const tasks = await action('task.list', { beacon_id: beacon.id, limit: 1000 })
-      setTaskHistory((tasks || []).slice(0, 200).reverse())
+      const tasks = await action('task.list', { beacon_id: beacon.id, limit: 30, compact: true, output_limit: 200 })
+      setTaskHistory((tasks || []).reverse())
     } catch { /* transient refresh errors are shown by the main app */ }
   }, [beacon.id])
   useEffect(() => {
     loadTaskHistory()
-    const id = setInterval(loadTaskHistory, 4000)
+    const id = setInterval(() => { if (isDocumentVisible()) loadTaskHistory() }, 8000)
     return () => clearInterval(id)
   }, [loadTaskHistory])
   const recordHistory = async (command, kind = 'command') => {
@@ -1480,12 +1724,16 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
   }, [])
   useEffect(() => { loadHistory(); loadTemplates() }, [loadHistory, loadTemplates])
 
+  const noteDirtyRef = useRef(noteDirty)
+  const settingsDirtyRef = useRef(settingsDirty)
+  noteDirtyRef.current = noteDirty
+  settingsDirtyRef.current = settingsDirty
   const loadBeaconInfo = useCallback(async () => {
     try {
       const info = await action('beacon.show', { beacon_id: beacon.id })
       setBeaconInfo(info)
-      if (!noteDirty) setBeaconNote(info.note || '')
-      if (!settingsDirty) {
+      if (!noteDirtyRef.current) setBeaconNote(info.note || '')
+      if (!settingsDirtyRef.current) {
         const s = info.settings || {}
         setBeaconSettings({
           fast_interval: s.fast_interval ?? info.heartbeat_fast ?? 5,
@@ -1497,8 +1745,12 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
         })
       }
     } catch (err) { setSettingsMsg(err.message) }
-  }, [beacon.id, settingsDirty, noteDirty])
-  useEffect(() => { loadBeaconInfo(); const id = setInterval(loadBeaconInfo, 5000); return () => clearInterval(id) }, [loadBeaconInfo])
+  }, [beacon.id])
+  useEffect(() => {
+    loadBeaconInfo()
+    const id = setInterval(() => { if (isDocumentVisible()) loadBeaconInfo() }, 10000)
+    return () => clearInterval(id)
+  }, [loadBeaconInfo])
   const updateBeaconSetting = (key, value) => {
     setSettingsDirty(true)
     setBeaconSettings(prev => ({ ...prev, [key]: value }))
@@ -2054,6 +2306,22 @@ except Exception as exc:
     const parsed = commandArgs(cmdline, path)
     const cmd = parsed.cmd
     const args = parsed.args
+    if (cmd.toLowerCase() === 'help' || cmd === '?') {
+      const helpQuery = cmd === '?' ? cmdline.slice(1).trim() : cmdline.replace(/^\S+\s*/, '').trim()
+      const helpId = crypto.randomUUID ? `local-${crypto.randomUUID()}` : `local-${Date.now()}-${Math.random().toString(16).slice(2)}`
+      const helpEntry = { id: helpId, cmd: cmdline, output: '正在读取插件帮助…', status: '本地帮助 · 未下发' }
+      addOutput(helpEntry); setInput(''); setShowSuggest(false)
+      await recordHistory(cmdline, 'help')
+      try {
+        const data = await action('plugin.help', { query: helpQuery, platform: beacon.platform })
+        updateOutput(helpId, formatPluginHelp(data, beacon.platform))
+        updateTaskStatus(helpId, '本地帮助 · 未下发')
+      } catch (err) {
+        updateOutput(helpId, `帮助读取失败：${err.message}`)
+        updateTaskStatus(helpId, '帮助读取失败')
+      }
+      return
+    }
     const entryId = crypto.randomUUID ? `local-${crypto.randomUUID()}` : `local-${Date.now()}-${Math.random().toString(16).slice(2)}`
     const entry = { id: entryId, cmd: cmdline, output: '正在创建任务…', status: '' }
     addOutput(entry); setInput(''); setShowSuggest(false)
@@ -2082,8 +2350,22 @@ except Exception as exc:
         const tokens = parseCommandLine(cmdline).tokens
         const sub = String(tokens[1] || 'info').toLowerCase()
         let data
-        if (sub === 'start') data = await action('proxy.start', { beacon_id: beacon.id, port: Number(tokens[2] || 1080), username: tokens[3] || '', password: tokens[4] || '' })
-        else if (sub === 'stop') data = await action('proxy.stop', {})
+        if (sub === 'start') {
+          const rawPort = String(tokens[2] ?? '').trim()
+          const port = rawPort === '' ? 1080 : Number(rawPort)
+          if (!Number.isInteger(port) || port < 1 || port > 65535) {
+            throw new Error('SOCKS5 端口必须是 1..65535 的整数：proxy start <端口> <用户名> <密码>')
+          }
+          const username = String(tokens[3] || 'socks').trim()
+          const password = String(tokens[4] || '')
+          if (!username || !password) {
+            throw new Error('用法：proxy start <端口> <用户名> <密码>（用户名和密码不能为空）')
+          }
+          data = await action('proxy.start', { beacon_id: beacon.id, port, username, password })
+          if (Number(data?.port) !== port) {
+            throw new Error(`SOCKS5 端口校验失败：请求 ${port}，服务端返回 ${data?.port ?? '—'}`)
+          }
+        } else if (sub === 'stop') data = await action('proxy.stop', {})
         else data = await action('proxy.info', {})
         if (data?.status === 'approval_required') updateOutput(entry.id, `需要审批：${data.approval?.id || ''}`)
         else if (sub === 'start') updateOutput(entry.id, `SOCKS5 已启动\n监听: 0.0.0.0:${data.port}\n用户名: ${data.username}（可用 ${data.username}:<BeaconID> 指定目标 Beacon）\n密码: ${data.password}\n活动会话: ${data.active_sessions || 0}`)
@@ -2298,7 +2580,7 @@ except Exception as exc:
         { key: 'proxyPort', label: 'SOCKS5 端口', hint: '服务端监听端口，默认 1080。', default: '1080', type: 'number' },
         { key: 'proxyUser', label: '用户名', hint: '必须填写，默认 socks；可写成 socks:<BeaconID> 指定目标。', default: 'socks', type: 'text' },
         { key: 'proxyPass', label: '密码', hint: '必须填写，连接代理时必须提供。', default: '', type: 'text' },
-      ], build: v => `proxy start ${Number(v.proxyPort || 1080)} ${shellQuote(v.proxyUser || '')} ${shellQuote(v.proxyPass || '')}` },
+      ], build: v => `proxy start ${String(v.proxyPort ?? '').trim() || 1080} ${shellQuote(v.proxyUser || '')} ${shellQuote(v.proxyPass || '')}` },
       { label: '代理状态', command: 'proxy info', description: '查看当前 SOCKS5 网关状态。', params: [] },
       { label: '停止代理', command: 'proxy stop', description: '停止 SOCKS5 网关。', params: [] },
     ] },
@@ -2474,9 +2756,9 @@ except Exception as exc:
           <LineFilter entries={outputs} filter={filter} setFilter={setFilter} nextFilter={nextFilter} setNextFilter={setNextFilter} />
           <div className="terminal" ref={terminalRef} onScroll={onTerminalScroll}>{terminalEntries.map(entry => <div key={entry.id} className={`terminal-entry ${entry.history ? 'history-entry' : ''}`}><div className="cmdline"><span>{entry.history ? '↺' : 'λ'}</span><code>{entry.cmd}</code></div>{entry.status && <div className="task-status">{entry.status}</div>}<pre>{displayOutput(entry)}</pre></div>)}{parallelTaskCount > 0 && <div className="terminal-entry"><div className="cmdline"><span>◌</span><code>并行任务 {parallelTaskCount} 个执行中…</code></div></div>}</div>
           <div className="cmd-input-wrap">
-            {showSuggest && input.trim() && suggestions.length > 0 && <div className="suggestions">{suggestions.map(s => <button key={s} onClick={() => { setInput(s + ' '); setShowSuggest(false) }}>{s}</button>)}</div>}
-            <div className="cmd-input"><span>λ</span><input value={input} title="按 ESC 临时隐藏或恢复补全候选" placeholder="输入命令，如 ls /tmp、ps、exec id、cd /tmp、proxy start 1080" onChange={e => { const value = e.target.value; setInput(value); setShowSuggest(value.trim().length > 0); setHistoryIndex(-1) }} onKeyDown={handleCommandInputKeyDown} /><button className="primary" onClick={() => runCommand()} disabled={busy}>执行</button><button className="ghost danger" onClick={stopQueue} disabled={stopBusy}>急停</button></div>
-            <div className="hint">Tab 补全 · ↑/↓ 本地命令历史 · 支持连续下发并行任务{parallelTaskCount > 0 ? ` · 并行执行中 ${parallelTaskCount}` : ''} · 正则筛选仅影响显示{queueMsg && <span className="queue-stop-msg"> · {queueMsg}</span>}</div>
+            {showSuggest && input.trim() && suggestions.length > 0 && <div className="suggestions">{suggestions.map(s => <button key={s} onClick={() => { setInput(/^help\s+/i.test(input.trim()) ? `help ${s} ` : `${s} `); setShowSuggest(false) }}>{s}</button>)}</div>}
+            <div className="cmd-input"><span>λ</span><input value={input} title="按 ESC 临时隐藏或恢复补全候选" placeholder="输入命令，如 ls /tmp、ps、exec id；help lls 查看插件说明" onChange={e => { const value = e.target.value; setInput(value); setShowSuggest(value.trim().length > 0); setHistoryIndex(-1) }} onKeyDown={handleCommandInputKeyDown} /><button className="primary" onClick={() => runCommand()} disabled={busy}>执行</button><button className="ghost danger" onClick={stopQueue} disabled={stopBusy}>急停</button></div>
+            <div className="hint">Tab 补全 · ↑/↓ 本地命令历史 · 支持连续下发并行任务 · 输入 help &lt;插件&gt; 查看中文说明（不下发载荷）{parallelTaskCount > 0 ? ` · 并行执行中 ${parallelTaskCount}` : ''} · 正则筛选仅影响显示{queueMsg && <span className="queue-stop-msg"> · {queueMsg}</span>}</div>
           </div>
         </Panel>
         <Panel title="Python 脚本下发" eyebrow="LOCAL PYTHON CLIENT" right={<span className="micro">脚本不落目标磁盘</span>} className="python-panel">
@@ -2748,6 +3030,7 @@ function AIAgent({ onOpenApprovals }) {
   const runSeqRef = useRef(0)
   const currentRunIdRef = useRef('')
   const abortRef = useRef(null)
+  const approvalInflightRef = useRef(false)
   const messagesRef = useRef([])
   const chatLogRef = useRef(null)
   const traceRef = useRef(null)
@@ -2978,6 +3261,11 @@ function AIAgent({ onOpenApprovals }) {
         if (event.type === 'done') return
       }
     }
+    if (seq === runSeqRef.current) {
+      setError('AI 流意外中断，已恢复空闲')
+      setLiveEvents([])
+      finishRun(seq, false)
+    }
   }
   const startChat = async (text) => {
     const seq = ++runSeqRef.current
@@ -2995,13 +3283,18 @@ function AIAgent({ onOpenApprovals }) {
     }
   }
   const handleContinue = async (approved) => {
-    if (!pendingApproval) return
+    if (!pendingApproval || approvalInflightRef.current) return
+    approvalInflightRef.current = true
     const seq = runSeqRef.current
     const runId = pendingApproval.runId
     setPendingApproval(null); setLiveStatus(approved ? '人工已放行，AI 继续执行…' : '人工已拒绝，AI 正在调整…')
     try {
       await consumeStream('/api/ai-agent/stream/continue', { run_id: runId, approved }, seq)
-    } catch (err) { setError(err.message); setLiveEvents([]); finishRun(seq, true) }
+    } catch (err) {
+      if (seq === runSeqRef.current) { setError(err.message); setLiveEvents([]); finishRun(seq, true) }
+    } finally {
+      approvalInflightRef.current = false
+    }
   }
   const stopAgent = async (announce = true, clearQueue = true) => {
     runSeqRef.current += 1
@@ -3166,16 +3459,17 @@ function Notebooks() {
   }
   useEffect(() => { load() }, [])
   const saveCurrent = async () => {
-    if (!selectedId) return
+    if (!selectedId) return true
     setBusy(true); setMessage('')
     try {
       const data = await request(`/api/notebooks/${selectedId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title, content, ai_skill: aiSkill }) })
       setItems(prev => prev.map(item => item.id === selectedId ? data.item : item))
       setDirty(false); setMessage(`已保存 · ${data.item.updated_at}`)
-    } catch (err) { setMessage(err.message) } finally { setBusy(false) }
+      return true
+    } catch (err) { setMessage(err.message); return false } finally { setBusy(false) }
   }
   const createNotebook = async (kind = 'standard') => {
-    if (dirty && selectedId) await saveCurrent()
+    if (dirty && selectedId && !(await saveCurrent())) return
     setBusy(true); setMessage(''); setCreateOpen(false)
     try {
       const isRedteam = kind === 'redteam'
@@ -3185,7 +3479,7 @@ function Notebooks() {
   }
   const openNotebook = async (item) => {
     if (item.id === selectedId) return
-    if (dirty && selectedId) await saveCurrent()
+    if (dirty && selectedId && !(await saveCurrent())) return
     selectItem(item)
   }
   const deleteNotebook = async () => {
@@ -4172,10 +4466,11 @@ function DrawingWorkspace() {
 
   const saveDrawingNow = useCallback(async (quiet = false) => {
     const sid = selectedIdRef.current
-    if (!sid || savingRef.current) return
+    if (!sid) return true
+    if (savingRef.current) return false
     if (!hasChangesRef.current) {
       if (!quiet) setMessage('没有需要保存的修改')
-      return
+      return true
     }
     const canvas = canvasRef.current
     const image = canvas ? canvas.toDataURL('image/png') : drawingImageRef.current
@@ -4205,8 +4500,10 @@ function DrawingWorkspace() {
         setDirty(false)
       }
       if (selectedIdRef.current === sid) setMessage(`已自动保存 · ${updated.updated_at || ''}`)
+      return true
     } catch (err) {
       setMessage(`保存失败：${err.message}`)
+      return false
     } finally {
       savingRef.current = false
       if (!quiet) setSaving(false)
@@ -4214,7 +4511,7 @@ function DrawingWorkspace() {
   }, [request])
 
   const createDrawing = async () => {
-    if (hasChangesRef.current) await saveDrawingNow(true)
+    if (hasChangesRef.current && !(await saveDrawingNow(true))) return
     setBusy(true)
     setMessage('')
     try {
@@ -4227,7 +4524,7 @@ function DrawingWorkspace() {
 
   const switchDrawing = async (item) => {
     if (!item || item.id === selectedIdRef.current) return
-    if (hasChangesRef.current) await saveDrawingNow(true)
+    if (hasChangesRef.current && !(await saveDrawingNow(true))) return
     selectDrawing(item)
   }
 
@@ -4274,7 +4571,7 @@ function DrawingWorkspace() {
   useEffect(() => {
     const id = setInterval(() => {
       if (selectedIdRef.current && hasChangesRef.current && !savingRef.current) void saveDrawingNow(true)
-    }, 1000)
+    }, 2000)
     return () => clearInterval(id)
   }, [saveDrawingNow])
 
@@ -4909,7 +5206,7 @@ function FileManagerPage({ beacons }) {
   const [accessSearch, setAccessSearch] = useState('')
   const [accessMethodFilter, setAccessMethodFilter] = useState('all')
   const [accessResultFilter, setAccessResultFilter] = useState('all')
-  const [dataPlaneForm, setDataPlaneForm] = useState({ host: '0.0.0.0', port: 61325, public_host: '' })
+  const [dataPlaneForm, setDataPlaneForm] = useState({ host: '0.0.0.0', port: 61325, public_host: '', tls_enabled: false })
   const [ipDraft, setIpDraft] = useState('')
   const [importOpen, setImportOpen] = useState(false)
   const [importText, setImportText] = useState('')
@@ -4947,33 +5244,59 @@ function FileManagerPage({ beacons }) {
     try {
       const [f, t, s, d] = await Promise.all([action('file.artifact.list'), action('file.ticket.list'), action('file.settings.get'), action('data_plane.get')])
       setFiles(f || []); setTickets(t || []); setSettings(s || {}); setDataPlane(d || {})
-      setDataPlaneForm({ host: d?.host || '0.0.0.0', port: d?.port || 61325, public_host: d?.public_host || '' })
+      setDataPlaneForm({ host: d?.host || '0.0.0.0', port: d?.port || 61325, public_host: d?.public_host || '', tls_enabled: Boolean(d?.tls_enabled) })
     } catch (err) { setMsg(err.message) }
   }, [])
   useEffect(() => { load(); loadAccessLogs() }, [load, loadAccessLogs])
-  useEffect(() => { const id = setInterval(loadAccessLogs, 4000); return () => clearInterval(id) }, [loadAccessLogs])
+  useEffect(() => {
+    const id = setInterval(() => { if (isDocumentVisible()) loadAccessLogs() }, 10000)
+    return () => clearInterval(id)
+  }, [loadAccessLogs])
   const uploadBrowser = async (file) => {
     if (!file) return
     setBusy(true); setMsg(`上传 ${file.name} …`)
+    const uploadError = async (response, label) => {
+      if (response.status === 401) {
+        throw new Error('认证已失效：Token 或 Web 路径已更新，请重新连接后再上传')
+      }
+      let detail = ''
+      try {
+        const text = (await response.text()).trim()
+        if (text) detail = ` · ${text.slice(0, 160)}`
+      } catch { /* ignore */ }
+      throw new Error(`${label}：HTTP ${response.status}${detail}`)
+    }
     try {
       const chunkSize = 32 * 1024 * 1024
       if (file.size > 64 * 1024 * 1024) {
         const uploadId = (globalThis.crypto?.randomUUID?.() || `${Date.now()}_${Math.random().toString(16).slice(2)}`).replace(/-/g, '')
         const total = Math.ceil(file.size / chunkSize)
         const fileSha256 = await sha256FileInWorker(file)
+        let finalPayload = null
         for (let index = 0; index < total; index += 1) {
           const chunk = file.slice(index * chunkSize, Math.min(file.size, (index + 1) * chunkSize))
           const response = await fetch('/api/file-manager/upload-chunk', {
             method: 'POST',
-            headers: { ...auth(), 'X-Upload-Id': uploadId, 'X-Chunk-Index': String(index), 'X-Chunk-Total': String(total), 'X-File-Name': encodeURIComponent(file.name),  'X-File-SHA256': fileSha256  },
+            credentials: 'same-origin',
+            headers: { ...auth(), 'X-Upload-Id': uploadId, 'X-Chunk-Index': String(index), 'X-Chunk-Total': String(total), 'X-File-Name': encodeURIComponent(file.name), 'X-File-SHA256': fileSha256 },
             body: chunk,
           })
-          if (!response.ok) throw new Error(`分片上传失败：HTTP ${response.status}（${index + 1}/${total}）`)
+          if (!response.ok) await uploadError(response, `分片上传失败（${index + 1}/${total}）`)
+          finalPayload = await response.json().catch(() => null)
+          if (index === total - 1 && finalPayload && finalPayload.complete === false) {
+            throw new Error('分片上传未完成：服务端缺少部分分片')
+          }
           setMsg(`分片上传 ${index + 1}/${total} · ${file.name}`)
         }
+        if (!finalPayload?.complete) throw new Error('分片上传未返回完成结果')
       } else {
-        const response = await fetch('/api/file-manager/upload', { method: 'POST', headers: { ...auth(), 'X-File-Name': encodeURIComponent(file.name) }, body: file })
-        if (!response.ok) throw new Error(`上传失败：HTTP ${response.status}`)
+        const response = await fetch('/api/file-manager/upload', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { ...auth(), 'X-File-Name': encodeURIComponent(file.name) },
+          body: file,
+        })
+        if (!response.ok) await uploadError(response, '上传失败')
       }
       setMsg(`已上传到服务端：${file.name} · ${file.size} B`)
       await load()
@@ -4982,7 +5305,8 @@ function FileManagerPage({ beacons }) {
   const downloadBrowser = async (artifact) => {
     setBusy(true); setMsg(`下载 ${artifact.name} 到浏览器…`)
     try {
-      const response = await fetch(`/api/file-manager/files/${encodeURIComponent(artifact.artifact_id)}/download`, { headers: auth() })
+      const response = await fetch(`/api/file-manager/files/${encodeURIComponent(artifact.artifact_id)}/download`, { headers: auth(), credentials: 'same-origin' })
+      if (response.status === 401) throw new Error('认证已失效：Token 或 Web 路径已更新，请重新连接后再下载')
       if (!response.ok) throw new Error(`下载失败：HTTP ${response.status}`)
       const blob = await response.blob()
       const url = URL.createObjectURL(blob)
@@ -5120,6 +5444,7 @@ function FileManagerPage({ beacons }) {
         host: dataPlaneForm.host.trim() || '0.0.0.0',
         port: Number(dataPlaneForm.port || 61325),
         public_host: dataPlaneForm.public_host.trim(),
+        tls_enabled: Boolean(dataPlaneForm.tls_enabled),
       })
       setDataPlane(result || {})
       setMsg(enabled ? `数据面已开启：${result.public_url || ''}` : '数据面监听已停止')
@@ -5275,6 +5600,7 @@ function FileManagerPage({ beacons }) {
           <label>监听网卡<input value={dataPlaneForm.host} onChange={e => setDataPlaneForm({ ...dataPlaneForm, host: e.target.value })} placeholder="0.0.0.0 或 127.0.0.1" /></label>
           <label>监听端口<input type="number" min="1" max="65535" value={dataPlaneForm.port} onChange={e => setDataPlaneForm({ ...dataPlaneForm, port: e.target.value })} /></label>
           <label>对外访问主机<input value={dataPlaneForm.public_host} onChange={e => setDataPlaneForm({ ...dataPlaneForm, public_host: e.target.value })} placeholder="目标/浏览器可访问的 IP 或域名" /></label>
+          <label className="checkbox-line"><input type="checkbox" checked={Boolean(dataPlaneForm.tls_enabled)} onChange={e => setDataPlaneForm({ ...dataPlaneForm, tls_enabled: e.target.checked })} /> 启用 HTTPS（使用 config/ca.crt + server.crt）</label>
         </div>
         <div className="data-plane-actions"><button className="primary" onClick={() => applyDataPlane(true)} disabled={busy}>保存并开启</button><button className="ghost danger" onClick={() => applyDataPlane(false)} disabled={busy || dataPlane.status !== 'listening'}>停止监听</button><span className="hint">/p 载荷下载、/u 上传、/d 下载共用这个端口；关闭后三者全部不可用，载荷生成也会被拒绝。</span></div>
         {dataPlane.error && <div className="banner error">{dataPlane.error}</div>}
@@ -5407,8 +5733,9 @@ function AppInner() {
   const [beacons, setBeacons] = useState([])
   const [listeners, setListeners] = useState([])
   const [protocols, setProtocols] = useState([])
-  const [tasks, setTasks] = useState([])
+  const [taskSummary, setTaskSummary] = useState({ total: 0, queued: 0, dispatched: 0, succeeded: 0, failed: 0, cancelled: 0, active: 0 })
   const [approvals, setApprovals] = useState([])
+  const [approvalSummary, setApprovalSummary] = useState({ pending: 0, total: 0 })
   const [groups, setGroups] = useState([])
   const [globalAuto, setGlobalAuto] = useState({ tasks: [] })
   const [plugins, setPlugins] = useState([])
@@ -5416,9 +5743,12 @@ function AppInner() {
   const [error, setError] = useState('')
   const [session, setSession] = useState(null)
   const [beaconAlerts, setBeaconAlerts] = useState([])
+  const [transferAlerts, setTransferAlerts] = useState([])
   const knownOnlineRef = useRef(null)
+  const seenTransferLogRef = useRef(null)
+  const refreshingRef = useRef(false)
   const [clock, setClock] = useState('')
-  const pendingApprovalCount = approvals.filter(a => a.status === 'pending').length
+  const pendingApprovalCount = Number(approvalSummary.pending || 0)
 
   const pushBeaconAlerts = useCallback((fresh) => {
     const stamped = fresh.map((item, index) => ({ ...item, _alert_id: `${item.id}-${Date.now()}-${index}` }))
@@ -5427,13 +5757,41 @@ function AppInner() {
       setTimeout(() => setBeaconAlerts(prev => prev.filter(item => item._alert_id !== alert._alert_id)), 8000)
     }
   }, [])
+  const pushTransferAlerts = useCallback((fresh) => {
+    const stamped = fresh.map((item, index) => ({ ...item, _alert_id: `transfer-${item.id || Date.now()}-${index}` }))
+    setTransferAlerts(prev => [...prev, ...stamped])
+    for (const alert of stamped) {
+      setTimeout(() => setTransferAlerts(prev => prev.filter(item => item._alert_id !== alert._alert_id)), 8000)
+    }
+  }, [])
+  const processTransferEvents = useCallback((rows) => {
+    const completed = (rows || []).map(item => ({
+      ...item,
+      _transfer_key: item.id || `${item.timestamp || ''}|${item.kind}|${item.artifact_id || ''}|${item.filename || ''}`,
+    }))
+    if (seenTransferLogRef.current === null) {
+      seenTransferLogRef.current = new Set(completed.map(item => item._transfer_key))
+      return
+    }
+    const seen = seenTransferLogRef.current
+    const fresh = []
+    for (const item of completed) {
+      if (seen.has(item._transfer_key)) continue
+      seen.add(item._transfer_key)
+      fresh.push(item)
+    }
+    if (fresh.length) pushTransferAlerts(fresh)
+    if (seen.size > 2000) seenTransferLogRef.current = new Set(Array.from(seen).slice(-1000))
+  }, [pushTransferAlerts])
+
   const refresh = useCallback(async () => {
+    if (refreshingRef.current || !isDocumentVisible()) return
+    refreshingRef.current = true
     try {
-      const [s, b, l, t, pl, ap, gr, ga] = await Promise.all([
-        action('server.status'), action('beacon.list'), action('listener.list'),
-        action('task.list'), action('plugin.list'), action('approval.list'), action('group.list'), action('auto.global.get'),
-      ])
-      const online = (b || []).filter(item => item.status === 'online')
+      // One compact snapshot replaces 8 separate action calls per refresh cycle.
+      const snap = await action('ui.snapshot')
+      const b = snap.beacons || []
+      const online = b.filter(item => item.status === 'online')
       const onlineIds = new Set(online.map(item => item.id))
       if (knownOnlineRef.current === null) {
         knownOnlineRef.current = onlineIds
@@ -5442,10 +5800,44 @@ function AppInner() {
         if (fresh.length) pushBeaconAlerts(fresh)
         knownOnlineRef.current = onlineIds
       }
-      setStatus(s); setBeacons(b); setListeners(l); setTasks(t); setPlugins(pl); setApprovals(ap); setGroups(gr); setGlobalAuto(ga); setProtocols(s.protocols || []); setError('')
-    } catch (err) { setError(err.message) }
+      const server = snap.server || {}
+      setStatus(server)
+      setBeacons(b)
+      setListeners(snap.listeners || [])
+      setProtocols(server.protocols || [])
+      setTaskSummary(snap.tasks || { total: 0, queued: 0, dispatched: 0, succeeded: 0, failed: 0, cancelled: 0, active: 0 })
+      setPlugins(snap.plugins || [])
+      setApprovalSummary(snap.approvals || { pending: 0, total: 0 })
+      setGroups(snap.groups || [])
+      setGlobalAuto(snap.global_auto || { tasks: [] })
+      processTransferEvents(snap.transfer_events || [])
+      setError('')
+    } catch (err) { setError(err.message) } finally { refreshingRef.current = false }
+  }, [processTransferEvents])
+
+  const loadApprovals = useCallback(async () => {
+    if (!isDocumentVisible()) return
+    try {
+      setApprovals((await action('approval.list')) || [])
+    } catch { /* summary badge still updates from the compact snapshot */ }
   }, [])
-  useEffect(() => { refresh(); const id = setInterval(refresh, 4000); return () => clearInterval(id) }, [refresh])
+  const refreshApprovals = useCallback(async () => {
+    await Promise.all([refresh(), loadApprovals()])
+  }, [refresh, loadApprovals])
+
+  useEffect(() => {
+    refresh()
+    const id = setInterval(() => { if (isDocumentVisible()) refresh() }, 5000)
+    const onVisibility = () => { if (isDocumentVisible()) refresh() }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisibility) }
+  }, [refresh])
+  useEffect(() => {
+    if (page !== 'approvals') return
+    loadApprovals()
+    const id = setInterval(() => { if (isDocumentVisible()) loadApprovals() }, 8000)
+    return () => clearInterval(id)
+  }, [page, loadApprovals])
   useEffect(() => { fetch('/api/session', { headers: { 'X-Client-Key': sessionStorage.getItem('pyexec_token') || '' } }).then(r => r.json()).then(setSession).catch(() => {}) }, [])
   useEffect(() => {
     const tick = () => setClock(new Date().toLocaleTimeString('en-GB', { hour12: false }))
@@ -5456,18 +5848,33 @@ function AppInner() {
   const openBeacon = (id) => { setSelectedBeacon(id); setPage('beacon') }
   const beacon = beacons.find(b => b.id === selectedBeacon) || (selectedBeacon ? { id: selectedBeacon, hostname: selectedBeacon, status: 'offline', platform: 'unknown', protocol: '—', username: '—', remote_ip: '—' } : null)
   let content
-  if (page === 'beacon') content = beacon ? <BeaconConsole beacon={beacon} plugins={plugins} listeners={listeners} onBack={() => setPage('overview')} /> : <div className="page"><Banner text="Beacon 已离线或不存在" tone="error" /></div>
+  if (page === 'beacon') content = beacon ? <BeaconConsole key={beacon.id} beacon={beacon} plugins={plugins} listeners={listeners} onBack={() => setPage('overview')} /> : <div className="page"><Banner text="Beacon 已离线或不存在" tone="error" /></div>
   else if (page === 'deploy') content = <Deployment protocols={protocols} listeners={listeners} refresh={refresh} />
   else if (page === 'files') content = <FileManagerPage beacons={beacons} />
   else if (page === 'plugins') content = <Plugins plugins={plugins} refresh={refresh} />
-  else if (page === 'approvals') content = <Approvals approvals={approvals} status={status} refresh={refresh} />
+  else if (page === 'approvals') content = <Approvals approvals={approvals} status={status} refresh={refreshApprovals} />
   else if (page === 'ai-guide') content = <AIGuide />
   else if (page === 'ai-agent') content = null
   else if (page === 'notebooks') content = <Notebooks />
-  else content = <Overview status={status} beacons={beacons} groups={groups} globalAuto={globalAuto} tasks={tasks} listeners={listeners} approvals={approvals} openBeacon={openBeacon} refresh={refresh} />
+  else content = <Overview status={status} beacons={beacons} groups={groups} globalAuto={globalAuto} taskSummary={taskSummary} listeners={listeners} approvalSummary={approvalSummary} openBeacon={openBeacon} refresh={refresh} />
   const pageLabel = page === 'beacon' ? 'BEACON NODE' : page === 'deploy' ? 'DEPLOYMENT BAY' : page === 'files' ? 'FILE MANAGER' : page === 'plugins' ? 'PLUGIN FORGE' : page === 'approvals' ? 'APPROVAL GATE' : page === 'ai-guide' ? 'AI INTEGRATION MANUAL' : page === 'ai-agent' ? 'BUILT-IN AI AGENT' : page === 'notebooks' ? 'LOCAL NOTEBOOK / DRAWING' : 'BEACON OVERVIEW'
-  return <div className="app"><div className="ambient-grid" aria-hidden="true" /><div className="ambient-scan" aria-hidden="true" /><aside className="sidebar"><div className="brand"><div className="brand-mark"><span>P</span><i /></div><div className="brand-copy"><strong>PYEXEC2</strong><small>COMMAND MATRIX</small></div></div><div className="nav-label">OPERATIONS</div><nav>{NAV.map(([id, label, icon]) => <button key={id} className={page === id || (id === 'overview' && page === 'beacon') ? 'active' : ''} onClick={() => setPage(id)}><span>{icon}</span><em>{label}</em>{id === 'approvals' && pendingApprovalCount > 0 ? <b className="nav-badge" aria-label={`${pendingApprovalCount} 条待审批`}>{pendingApprovalCount > 99 ? '99+' : pendingApprovalCount}</b> : <i className="nav-pip" />}</button>)}</nav><div className="side-signal"><span /><span /><span /><span /><span /></div><div className="side-bottom"><div className="token-state"><span className="dot online" /> ENCRYPTED LINK</div><div className="side-role"><span>ROLE</span><strong>{session?.role || 'human'}</strong></div><div className="micro">server: {status?.workdir || '—'}</div><div className="micro">approval: {status?.approval_mode || '—'}</div></div></aside><main className="main"><header className="topbar"><div className="topbar-left"><span className="hex-dot" /><div><span className="eyebrow">SECURE CONTROL PLANE</span><strong>{pageLabel}</strong></div></div><div className="top-meta"><span className="meta-chip">{beacons.filter(b => b.status === 'online').length}/{beacons.length} <small>BEACONS</small></span><span className="meta-chip">{tasks.length} <small>TASKS</small></span><span className="meta-chip">{plugins.length} <small>PLUGINS</small></span><span className="clock">{clock}</span></div></header>{error && <Banner text={error} tone="error" />}<div className="content-shell"><div className={`persistent-page ${page === 'ai-agent' ? 'active' : ''}`}><AIAgent onOpenApprovals={() => setPage('approvals')} /></div>{page !== 'ai-agent' && content}</div><footer className="annunciator"><span className="ann-lamp" /><span>SYS // NOMINAL</span><span>UPLINK {beacons.filter(b => b.status === 'online').length}/{beacons.length}</span><span>ROLE {session?.role || 'human'}</span><span>MODE {status?.approval_mode === 'per_action' ? 'PER ACTION' : 'ALL ALLOW'}</span><span className="ann-right">PYEXEC2 // COMMAND MATRIX</span></footer></main>
-      {beaconAlerts.length > 0 && <div className="beacon-toast-stack">
+  return <div className="app"><div className="ambient-grid" aria-hidden="true" /><div className="ambient-scan" aria-hidden="true" /><aside className="sidebar"><div className="brand"><div className="brand-mark"><span>P</span><i /></div><div className="brand-copy"><strong>PYEXEC2</strong><small>COMMAND MATRIX</small></div></div><div className="nav-label">OPERATIONS</div><nav>{NAV.map(([id, label, icon]) => <button key={id} className={page === id || (id === 'overview' && page === 'beacon') ? 'active' : ''} onClick={() => setPage(id)}><span>{icon}</span><em>{label}</em>{id === 'approvals' && pendingApprovalCount > 0 ? <b className="nav-badge" aria-label={`${pendingApprovalCount} 条待审批`}>{pendingApprovalCount > 99 ? '99+' : pendingApprovalCount}</b> : <i className="nav-pip" />}</button>)}</nav><div className="side-signal"><span /><span /><span /><span /><span /></div><div className="side-bottom"><div className="token-state"><span className="dot online" /> ENCRYPTED LINK</div><div className="side-role"><span>ROLE</span><strong>{session?.role || 'human'}</strong></div><div className="micro">server: {status?.workdir || '—'}</div><div className="micro">approval: {status?.approval_mode || '—'}</div></div></aside><main className="main"><header className="topbar"><div className="topbar-left"><span className="hex-dot" /><div><span className="eyebrow">SECURE CONTROL PLANE</span><strong>{pageLabel}</strong></div></div><div className="top-meta"><span className="meta-chip">{beacons.filter(b => b.status === 'online').length}/{beacons.length} <small>BEACONS</small></span><span className="meta-chip">{Number(taskSummary.total || 0)} <small>TASKS</small></span><span className="meta-chip">{plugins.length} <small>PLUGINS</small></span><span className="clock">{clock}</span></div></header>{error && <Banner text={error} tone="error" />}<div className="content-shell"><div className={`persistent-page ${page === 'ai-agent' ? 'active' : ''}`}><AIAgent onOpenApprovals={() => setPage('approvals')} /></div>{page !== 'ai-agent' && content}</div><footer className="annunciator"><span className="ann-lamp" /><span>SYS // NOMINAL</span><span>UPLINK {beacons.filter(b => b.status === 'online').length}/{beacons.length}</span><span>ROLE {session?.role || 'human'}</span><span>MODE {status?.approval_mode === 'per_action' ? 'PER ACTION' : 'ALL ALLOW'}</span><span className="ann-right">PYEXEC2 // COMMAND MATRIX</span></footer></main>
+      {(transferAlerts.length > 0 || beaconAlerts.length > 0) && <div className="beacon-toast-stack">
+        {transferAlerts.map(alert => {
+          const upload = alert.kind === 'file_upload'
+          return <div className={`beacon-online-toast transfer-toast ${upload ? 'upload' : 'download'}`} key={alert._alert_id} role="status" aria-live="polite">
+            <div className="beacon-toast-head"><span><i /> TRANSFER CHANNEL COMPLETE</span><button onClick={() => setTransferAlerts(prev => prev.filter(item => item._alert_id !== alert._alert_id))} aria-label="关闭传输成功提醒">×</button></div>
+            <div className="beacon-toast-title">{upload ? '文件上传成功' : '文件下载成功'}</div>
+            <div className="beacon-toast-grid">
+              <div><span>传输通道</span><strong>{upload ? '上传通道' : '下载通道'}</strong></div>
+              <div><span>文件</span><strong className="mono" title={alert.file_name || alert.filename || alert.artifact_id || ''}>{alert.file_name || alert.filename || alert.artifact_id || '—'}</strong></div>
+              <div><span>来源 IP</span><strong className="mono">{alert.client_ip || '—'}</strong></div>
+              <div><span>大小</span><strong>{formatTransferBytes(alert.file_size || alert.response_bytes || alert.content_length || 0)}</strong></div>
+              <div><span>通道 Token</span><strong className="mono">{transferChannelToken(alert)}</strong></div>
+              <div><span>完成时间</span><strong>{String(alert.timestamp || '').replace('T', ' ').slice(5, 19)}</strong></div>
+            </div>
+          </div>
+        })}
         {beaconAlerts.map(alert => <div className="beacon-online-toast" key={alert._alert_id} role="status" aria-live="polite">
           <div className="beacon-toast-head"><span><i /> NEW BEACON ONLINE</span><button onClick={() => setBeaconAlerts(prev => prev.filter(item => item._alert_id !== alert._alert_id))} aria-label="关闭上线提醒">×</button></div>
           <div className="beacon-toast-title">新 Beacon 上线</div>

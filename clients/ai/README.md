@@ -94,16 +94,18 @@ python3 client_ai.py --wait-task task_xxx
 Payload generation accepts runtime settings:
 
 ```bash
-python3 client_ai.py --action payload.generate --args '{
+python3 client_ai.py --action payload.generate_onetime --args '{
   "listener_id":"lst_xxx",
-  "name":"ai-payload",
+  "name":"ai-onetime-payload",
   "fast_interval":5,
-  "slow_interval":600,
+  "slow_interval":30,
   "finish_delay":5,
   "jitter":0.2,
   "max_concurrent_tasks":8
 }'
 ```
+
+`payload.generate_onetime` creates a fixed beacon_id/token one-time payload. Its bootstrap makes one claim request, receives the formal stage2 payload when the fixed identity is not alive, and terminates itself when the same beacon_id/token is already online.
 
 Registration payload `max_instances` must be `1..4294967295`; there is no unlimited registration mode.
 

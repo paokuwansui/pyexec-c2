@@ -22,6 +22,10 @@ def run(runtime, args):
     try:
         kernel32 = ctypes.windll.kernel32
         user32 = ctypes.windll.user32
+        from ctypes import wintypes
+        kernel32.GetConsoleWindow.restype = wintypes.HWND
+        kernel32.SetConsoleTitleW.argtypes = [wintypes.LPCWSTR]
+        user32.SetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPCWSTR]
         if kernel32.SetConsoleTitleW(name):
             methods.append("SetConsoleTitleW")
         hwnd = kernel32.GetConsoleWindow()

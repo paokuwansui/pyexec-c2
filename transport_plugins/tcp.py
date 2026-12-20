@@ -31,7 +31,8 @@ async def handle_client(runtime, listener, reader, writer):
             payload = json.dumps(response).encode("utf-8")
             writer.write(struct.pack(">I", len(payload)) + payload)
             await writer.drain()
-    except (asyncio.IncompleteReadError, ConnectionError, asyncio.TimeoutError, json.JSONDecodeError):
+    except Exception:
+        # Invalid framing or rejected payload auth: close silently with no bytes.
         return
     finally:
         try:

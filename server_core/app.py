@@ -41,6 +41,7 @@ def create_app(runtime: ServerRuntime) -> FastAPI:
                     host=str(runtime.data_plane._config.get("host") or "0.0.0.0"),
                     port=int(runtime.data_plane._config.get("port") or 61325),
                     public_host=str(runtime.data_plane._config.get("public_host") or ""),
+                    tls_enabled=bool(runtime.data_plane._config.get("tls_enabled", False)),
                 )
             except Exception:
                 # Keep the control plane available and expose the error through data_plane.get().
@@ -57,26 +58,37 @@ def create_app(runtime: ServerRuntime) -> FastAPI:
     @app.middleware("http")
     async def request_body_limits(request: Request, call_next):
         path = request.scope.get("path", "")
+        normalized = path.rstrip("/") or "/"
         limit = 64 * 1024 * 1024
         content_length = request.headers.get("content-length")
         if content_length:
+            too_large = False
+            malformed = False
             try:
-                if int(content_length) > limit:
-                    return Response(status_code=413, content=b"")
+                too_large = int(content_length) > limit
             except ValueError:
-                return Response(status_code=400, content=b"")
+                malformed = True
+            if too_large or malformed:
+                # The poll endpoint carries its payload token inside the body,
+                # so an unauthenticated/oversized probe must look identical to
+                # every other rejected request: empty 401.
+                if normalized == "/api/implant/poll" or not token_role(_extract_token(request)):
+                    return Response(status_code=401, content=b"", headers={"Content-Length": "0"})
+                return Response(status_code=413 if too_large else 400, content=b"", headers={"Content-Length": "0"})
         return await call_next(request)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(request: Request, exc: StarletteHTTPException):
         status = int(exc.status_code or 500)
         headers = {"Content-Length": "0"}
-        if status == 401:
-            headers["WWW-Authenticate"] = "Bearer"
-        elif exc.headers:
+        if status != 401 and exc.headers:
             for key, value in exc.headers.items():
                 headers[str(key)] = str(value)
         return Response(status_code=status, content=b"", headers=headers)
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception):
+        return Response(status_code=500, content=b"", headers={"Content-Length": "0"})
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(request: Request, exc: RequestValidationError):
@@ -102,32 +114,28 @@ def create_app(runtime: ServerRuntime) -> FastAPI:
         role = token_role(_extract_token(request))
         if role:
             return role
-        raise HTTPException(status_code=401, detail=None, headers={"WWW-Authenticate": "Bearer"})
+        raise HTTPException(status_code=401, detail=None)
 
     @app.middleware("http")
     async def control_auth_guard(request: Request, call_next):
         path = request.scope.get("path", "")
         normalized = path.rstrip("/") or "/"
+        method = request.method.upper()
+        valid_control_token = bool(token_role(_extract_token(request)))
         if normalized == "/api/implant/poll":
-            if request.method.upper() != "POST":
-                return Response(
-                    status_code=405,
-                    content=b"",
-                    headers={"Allow": "POST", "Content-Length": "0"},
-                )
+            if method != "POST":
+                if valid_control_token:
+                    return Response(status_code=405, content=b"", headers={"Allow": "POST", "Content-Length": "0"})
+                return Response(status_code=401, content=b"", headers={"Content-Length": "0"})
+            # POST payload-poll authenticates the encrypted payload token in its body.
             return await call_next(request)
-        if is_protected_control_path(path) and not token_role(_extract_token(request)):
-            return Response(
-                status_code=401,
-                content=b"",
-                headers={"WWW-Authenticate": "Bearer", "Content-Length": "0"},
-            )
-        if normalized == "/api/action" and request.method.upper() != "POST":
-            return Response(
-                status_code=405,
-                content=b"",
-                headers={"Allow": "POST", "Content-Length": "0"},
-            )
+        # Never disclose route existence to unauthenticated callers: all paths
+        # and methods receive the same empty 401 unless a valid control token
+        # is presented. Correct-token callers may then receive 404/405.
+        if not valid_control_token:
+            return Response(status_code=401, content=b"", headers={"Content-Length": "0"})
+        if normalized == "/api/action" and method != "POST":
+            return Response(status_code=405, content=b"", headers={"Allow": "POST", "Content-Length": "0"})
         return await call_next(request)
 
     @app.get("/health")
@@ -180,15 +188,15 @@ def create_app(runtime: ServerRuntime) -> FastAPI:
             raise HTTPException(status_code=401, detail=None)
         settings = runtime.file_manager.settings()
         if not settings.get("allow_browser_upload", True):
-            raise HTTPException(status_code=401, detail=None)
-        max_bytes = int(settings.get("max_bytes", 0))
+            raise HTTPException(status_code=403, detail=None)
+        max_bytes = int(settings.get("max_bytes", 0) or 0)
         content_length = request.headers.get("content-length")
         if content_length:
             try:
                 if max_bytes and int(content_length) > max_bytes:
-                    raise HTTPException(status_code=401, detail=None)
+                    raise HTTPException(status_code=413, detail=None)
             except ValueError:
-                raise HTTPException(status_code=401, detail=None)
+                raise HTTPException(status_code=400, detail=None)
         raw_name = request.headers.get("x-file-name", "browser-upload.bin")
         name = runtime.file_manager.store.safe_name(urllib.parse.unquote(raw_name))
         temp = runtime.file_manager.store.new_temp_path("browser_upload")
@@ -208,9 +216,15 @@ def create_app(runtime: ServerRuntime) -> FastAPI:
                 temp, name=name, size=total, sha256=digest.hexdigest(), source="browser"
             )
             return JSONResponse(artifact)
+        except HTTPException:
+            temp.unlink(missing_ok=True)
+            raise
+        except ValueError:
+            temp.unlink(missing_ok=True)
+            raise HTTPException(status_code=413, detail=None)
         except Exception:
             temp.unlink(missing_ok=True)
-            raise HTTPException(status_code=401, detail=None)
+            raise HTTPException(status_code=500, detail=None)
 
     @app.post("/api/file-manager/upload-chunk")
     async def file_manager_upload_chunk(request: Request, role: str = Depends(require_token)):
@@ -286,41 +300,38 @@ def create_app(runtime: ServerRuntime) -> FastAPI:
 
     @app.post("/api/implant/poll")
     async def implant_poll(request: Request):
-        total = 0
-        chunks = []
+        empty_401 = Response(status_code=401, content=b"", headers={"Content-Length": "0"})
         try:
+            total = 0
+            chunks = []
             async for chunk in request.stream():
                 total += len(chunk)
                 if total > 64 * 1024 * 1024:
-                    return Response(status_code=413, content=b"")
+                    return empty_401
                 chunks.append(chunk)
             body = json.loads(b"".join(chunks).decode("utf-8"))
+            if not isinstance(body, dict):
+                return empty_401
+            body["_client_ip"] = str(request.client.host) if request.client and request.client.host else ""
+            response = runtime.transport_poll(body)
+            return response if isinstance(response, dict) else empty_401
         except Exception:
-            return Response(status_code=400, content=b"")
-        try:
-            if isinstance(body, dict):
-                body["_client_ip"] = str(request.client.host) if request.client and request.client.host else ""
-            return runtime.transport_poll(body)
-        except Exception:
-            return Response(status_code=400, content=b"")
+            return empty_401
 
     @app.middleware("http")
     async def deny_head(request: Request, call_next):
-        # Unauthenticated HEAD to protected endpoints returns empty 401.
-        # Authenticated HEAD returns empty 405 without route/method metadata.
         if request.method.upper() == "HEAD":
             path = request.scope.get("path", "")
             normalized = path.rstrip("/") or "/"
+            valid_control_token = bool(token_role(_extract_token(request)))
             if normalized == "/api/implant/poll":
+                if not valid_control_token:
+                    return Response(status_code=401, content=b"", headers={"Content-Length": "0"})
                 return Response(status_code=405, content=b"", headers={"Allow": "POST", "Content-Length": "0"})
+            if not valid_control_token:
+                return Response(status_code=401, content=b"", headers={"Content-Length": "0"})
             if is_protected_control_path(path):
-                if not token_role(_extract_token(request)):
-                    return Response(
-                        status_code=401,
-                        content=b"",
-                        headers={"WWW-Authenticate": "Bearer", "Content-Length": "0"},
-                    )
-                return Response(status_code=405, content=b"", headers={"Allow": "GET, POST", "Content-Length": "0"})
+                return Response(status_code=405, content=b"", headers={"Content-Length": "0"})
             return await call_next(request)
         return await call_next(request)
 

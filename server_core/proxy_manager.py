@@ -5,6 +5,7 @@ import base64
 import hmac
 import ipaddress
 import json
+import os
 import secrets
 import socket
 import struct
@@ -14,6 +15,7 @@ from pathlib import Path
 from .file_store import new_id, now_iso
 
 PROXY_USER = "socks"
+PROXY_HANDSHAKE_TIMEOUT = 15.0
 
 
 class ProxyManager:
@@ -49,18 +51,33 @@ class ProxyManager:
     def _save_config(self) -> None:
         path = self._config_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"port": self.port, "username": self.username, "password": self.password, "allowlist": self.allowlist}, indent=2), encoding="utf-8")
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps({"port": self.port, "username": self.username, "password": self.password, "allowlist": self.allowlist}, indent=2), encoding="utf-8")
+        try:
+            tmp.chmod(0o600)
+        except OSError:
+            pass
+        os.replace(tmp, path)
         try:
             path.chmod(0o600)
         except OSError:
             pass
 
+    @staticmethod
+    def _coerce_port(value) -> int:
+        if isinstance(value, bool) or value is None or value == "":
+            raise ValueError("SOCKS5 port must be an integer between 1 and 65535")
+        try:
+            port = int(str(value).strip())
+        except (TypeError, ValueError) as exc:
+            raise ValueError("SOCKS5 port must be an integer between 1 and 65535") from exc
+        if not 1 <= port <= 65535:
+            raise ValueError("SOCKS5 port must be an integer between 1 and 65535")
+        return port
+
     def configure(self, port: int | None = None, username: str | None = None, password: str | None = None) -> None:
         if port is not None:
-            value = int(port)
-            if not 1 <= value <= 65535:
-                raise ValueError("invalid proxy port")
-            self.port = value
+            self.port = self._coerce_port(port)
         if username is not None:
             username = str(username).strip()
             if not username:
@@ -108,18 +125,37 @@ class ProxyManager:
         return False
 
     async def start(self, port: int | None = None, username: str | None = None, password: str | None = None) -> None:
-        requested_port = int(port) if port is not None else self.port
-        self.configure(port=port, username=username, password=password)
+        # An explicitly supplied port always wins over the value loaded from
+        # config/proxy.json. The resolved port is also persisted immediately
+        # so proxy.info and subsequent starts agree with the actual listener.
+        requested_port = self._coerce_port(port) if port is not None else self._coerce_port(self.port)
+        next_username = self.username if username is None else str(username).strip()
+        next_password = self.password if password is None else str(password)
+        if not next_username:
+            raise ValueError("proxy username is required")
+        if not next_password:
+            raise ValueError("proxy password is required")
+        self.port = requested_port
+        self.username = next_username
+        self.password = next_password
+        self._save_config()
         if self.server:
             try:
                 current_port = int(self.server.sockets[0].getsockname()[1])
             except Exception:
                 current_port = None
             if current_port == requested_port:
+                self.store.event("proxy.started", {"port": requested_port, "username": self.username, "reused": True})
                 return
             await self.stop()
-        self.server = await asyncio.start_server(self._handle_client, "0.0.0.0", self.port)
-        self.store.event("proxy.started", {"port": self.port, "username": self.username})
+        self.server = await asyncio.start_server(self._handle_client, "0.0.0.0", requested_port)
+        try:
+            actual_port = int(self.server.sockets[0].getsockname()[1])
+        except Exception:
+            actual_port = requested_port
+        self.port = actual_port
+        self._save_config()
+        self.store.event("proxy.started", {"port": actual_port, "username": self.username})
 
     async def stop(self) -> None:
         with self._lock:
@@ -150,12 +186,14 @@ class ProxyManager:
             return
         session_id = new_id("px_")
         beacon_hint = ""
+        async def read_exact(size: int) -> bytes:
+            return await asyncio.wait_for(reader.readexactly(size), timeout=PROXY_HANDSHAKE_TIMEOUT)
         try:
             # SOCKS5 greeting
-            ver, nmethods = await reader.readexactly(2)
+            ver, nmethods = await read_exact(2)
             if ver != 5:
                 return
-            methods = await reader.readexactly(nmethods)
+            methods = await read_exact(nmethods)
             if 2 not in methods:
                 writer.write(b"\x05\xff")
                 await writer.drain()
@@ -163,12 +201,12 @@ class ProxyManager:
             writer.write(b"\x05\x02")
             await writer.drain()
             # username/password auth
-            aver, ulen = await reader.readexactly(2)
+            aver, ulen = await read_exact(2)
             if aver != 1:
                 return
-            username = (await reader.readexactly(ulen)).decode("utf-8", "replace")
-            plen = (await reader.readexactly(1))[0]
-            password = (await reader.readexactly(plen)).decode("utf-8", "replace")
+            username = (await read_exact(ulen)).decode("utf-8", "replace")
+            plen = (await read_exact(1))[0]
+            password = (await read_exact(plen)).decode("utf-8", "replace")
             authenticated, beacon_hint = self.check_credentials(username, password)
             if not authenticated:
                 writer.write(b"\x01\x01")
@@ -177,20 +215,20 @@ class ProxyManager:
             writer.write(b"\x01\x00")
             await writer.drain()
             # CONNECT request
-            req = await reader.readexactly(4)
+            req = await read_exact(4)
             if req[0] != 5 or req[1] != 1:
                 return
             atyp = req[3]
             if atyp == 1:
-                host = socket.inet_ntoa(await reader.readexactly(4))
+                host = socket.inet_ntoa(await read_exact(4))
             elif atyp == 3:
-                length = (await reader.readexactly(1))[0]
-                host = (await reader.readexactly(length)).decode("utf-8", "replace")
+                length = (await read_exact(1))[0]
+                host = (await read_exact(length)).decode("utf-8", "replace")
             elif atyp == 4:
-                host = socket.inet_ntop(socket.AF_INET6, await reader.readexactly(16))
+                host = socket.inet_ntop(socket.AF_INET6, await read_exact(16))
             else:
                 return
-            port = struct.unpack(">H", await reader.readexactly(2))[0]
+            port = struct.unpack(">H", await read_exact(2))[0]
             open_result = await asyncio.to_thread(self._open_session, session_id, beacon_hint, host, port)
             if not open_result.get("ok"):
                 writer.write(b"\x05\x05\x00\x01\x00\x00\x00\x00\x00\x00")
@@ -203,7 +241,7 @@ class ProxyManager:
             writer.write(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
             await writer.drain()
             await self._relay(session_id, beacon_id, reader, writer)
-        except (asyncio.IncompleteReadError, ConnectionError, OSError):
+        except (asyncio.IncompleteReadError, ConnectionError, OSError, asyncio.TimeoutError):
             pass
         finally:
             with self._lock:

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .code_sanitizer import strip_comments
+from .plugin_help import get_plugin_help, resolve_plugin_help
 
 
 class PluginError(Exception):
@@ -36,7 +37,7 @@ class PluginLoader:
             raise PluginError("plugin path escapes plugin directory")
         return path
 
-    def list(self, kind: str | None = None, include_source: bool = False) -> list[dict]:
+    def list(self, kind: str | None = None, include_source: bool = False, compact: bool = False) -> list[dict]:
         kinds = [kind] if kind else list(self.dirs)
         result = []
         for current_kind in kinds:
@@ -82,8 +83,16 @@ class PluginLoader:
                     meta["risk"] = manifest.get("risk", "R1")
                 else:
                     meta["display_name"] = rel
+                # Help is server-side metadata only; it is never included in
+                # the source delivered to an implant.
+                meta["help"] = get_plugin_help(current_kind, rel[:-3], manifest or {})
+                if compact:
+                    meta = {key: meta[key] for key in ("kind", "name", "display_name", "platform", "commands", "risk", "error") if key in meta and meta[key] not in (None, "")}
                 result.append(meta)
         return result
+
+    def help(self, query: str = "", kind: str | None = None, platform: str = "") -> dict:
+        return resolve_plugin_help(self.list(kind=kind), query=query, platform=platform, kind=kind)
 
     def delete(self, kind: str, name: str) -> dict:
         safe_name = name.strip().replace("\\", "/")

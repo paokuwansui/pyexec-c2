@@ -207,6 +207,54 @@ class AccessLog:
                     if fcntl is not None:
                         fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
 
+    def recent_transfers(self, limit: int = 20) -> list[dict]:
+        limit = max(1, min(100, int(limit or 20)))
+        if not self.path.exists():
+            return []
+        thread_lock = _path_lock(self.path)
+        with thread_lock:
+            if fcntl is not None and self.lock_path.exists():
+                with self.lock_path.open("a+b") as lock_handle:
+                    fcntl.flock(lock_handle.fileno(), fcntl.LOCK_SH)
+                    try:
+                        lines = self.path.read_text(encoding="utf-8", errors="replace").splitlines()
+                    finally:
+                        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+            else:
+                lines = self.path.read_text(encoding="utf-8", errors="replace").splitlines()
+        out: list[dict] = []
+        for line in reversed(lines):
+            if not line.strip():
+                continue
+            try:
+                value = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(value, dict):
+                continue
+            kind = str(value.get("kind") or "")
+            if int(value.get("status") or 0) != 200 or kind not in {"file_upload", "file_download"}:
+                continue
+            try:
+                file_size = int(value.get("file_size") or value.get("response_bytes") or value.get("content_length") or 0)
+            except (TypeError, ValueError):
+                file_size = 0
+            out.append({
+                "id": value.get("id", ""),
+                "timestamp": value.get("timestamp", ""),
+                "kind": kind,
+                "client_ip": value.get("client_ip", ""),
+                "file_name": value.get("file_name") or value.get("filename") or "",
+                "filename": value.get("filename", ""),
+                "file_size": file_size,
+                "response_bytes": int(value.get("response_bytes") or 0),
+                "artifact_id": value.get("artifact_id", ""),
+                "path": value.get("path", ""),
+            })
+            if len(out) >= limit:
+                break
+        return list(reversed(out))
+
     def read(self, limit: int = 200) -> list[dict]:
         limit = max(1, min(1000, int(limit or 200)))
         if not self.path.exists():
