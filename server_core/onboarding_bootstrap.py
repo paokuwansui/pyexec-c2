@@ -55,7 +55,7 @@ def _send(kind, payload):
 
 
 def _run_stage2(source):
-    exec(compile(source, "<bootstrap-stage2>", "exec"), {"__name__": "__main__", "__file__": "<bootstrap-stage2>"})
+    exec(compile(source, "<bootstrap-stage2>", "exec"), {"__file__": "<bootstrap-stage2>"})
 
 
 def main():
@@ -104,6 +104,5 @@ def main():
 
 # __ONBOARD_TRANSPORT_CODE__
 
-if __name__ == "__main__":
-    main()
+main()
 '''

@@ -753,5 +753,4 @@ def main():
 
 # __TRANSPORT_CODE__
 
-if __name__ == "__main__":
-    main()
+main()

@@ -112,7 +112,6 @@ def _claim(waiter_id="", attempt=0):
 
 def _run_payload(source):
     scope = globals()
-    scope["__name__"] = "__main__"
     scope["__file__"] = "<onetime-payload>"
     exec(compile(source, "<onetime-payload>", "exec"), scope)
 
@@ -147,6 +146,5 @@ def main():
 
 # __ONBOARD_TRANSPORT_CODE__
 
-if __name__ == "__main__":
-    main()
+main()
 '''
