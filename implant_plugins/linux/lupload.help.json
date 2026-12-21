@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "summary": "把服务端文件管理中的文件下载并写入目标端指定路径，支持 SHA-256 校验和大小限制。",
+  "usage": "upload <artifact_id> <目标路径>",
+  "notes": "终端中优先使用 upload <artifact_id> <目标路径>，它会自动创建 Ticket 并调度本插件。",
+  "args": [
+    {
+      "name": "path",
+      "label": "path",
+      "description": "目标端保存路径",
+      "hint": "目标端保存路径",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "url",
+      "label": "url",
+      "description": "服务端一次性下载 URL，由 file.push 自动填写",
+      "hint": "服务端一次性下载 URL，由 file.push 自动填写",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "expected_sha256",
+      "label": "expected_sha256",
+      "description": "期望的 SHA-256 校验值",
+      "hint": "期望的 SHA-256 校验值",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "max_bytes",
+      "label": "max_bytes",
+      "description": "允许下载的最大字节数",
+      "hint": "允许下载的最大字节数",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "upload file_xxxxxxxxx /tmp/target.txt"
+  ],
+  "quick": []
+}

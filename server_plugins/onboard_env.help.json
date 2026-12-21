@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "summary": "上线校验规则插件：载荷返回环境变量名称列表，服务端用 allow_pattern / deny_pattern 正则校验。",
+  "usage": "在 onboard.rules.add 的 plugin 字段中填写 onboard_env。",
+  "notes": "服务端校验插件，不在目标端执行命令。",
+  "args": [
+    {
+      "name": "allow_pattern",
+      "label": "allow_pattern",
+      "description": "必须至少匹配的环境变量名正则",
+      "hint": "必须至少匹配的环境变量名正则",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "deny_pattern",
+      "label": "deny_pattern",
+      "description": "命中即拒绝的环境变量名正则",
+      "hint": "命中即拒绝的环境变量名正则",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "{\"action\":\"onboard.rules.add\",\"args\":{\"name\":\"禁止调试环境\",\"plugin\":\"onboard_env\",\"deny_pattern\":\"DEBUG|PROXY\",\"enabled\":true}}"
+  ],
+  "quick": []
+}

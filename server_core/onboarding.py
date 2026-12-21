@@ -507,8 +507,10 @@ class OnboardingManager:
 
     def _create_download(self, *, kind: str, stage2_listener_id: str, name: str,
                          max_instances: int, settings: dict, mode: str = "registration",
-                         ttl_seconds: int = 0, public_host: str = "") -> dict:
-        self.runtime.data_plane.ensure_ready()
+                         ttl_seconds: int = 0, public_host: str = "",
+                         public_base: str = "", require_data_plane: bool = True) -> dict:
+        if require_data_plane:
+            self.runtime.data_plane.ensure_ready()
         stage2 = self._listener(stage2_listener_id)
         override_host = str(public_host or "").strip()
         if override_host and not re.fullmatch(r"[A-Za-z0-9._:\[\]-]{1,253}", override_host):
@@ -592,7 +594,8 @@ class OnboardingManager:
         launcher_hash = hashlib.sha256(launcher.encode("utf-8")).hexdigest()
         download_token = secrets.token_urlsafe(24)
         record["download_token"] = download_token
-        record["download_url"] = f"{self.runtime.data_plane.base_url}/p/{download_token}"
+        download_base = str(public_base or "").strip().rstrip("/") or self.runtime.data_plane.base_url.rstrip("/")
+        record["download_url"] = f"{download_base}/p/{download_token}"
         builder = PayloadBuilder(self.runtime)
         ca_pem = builder._download_ca_pem(record["download_url"])
         methods = {
@@ -1021,8 +1024,32 @@ class OnboardingManager:
         """Create a one-time bootstrap that re-runs the full registration flow."""
         stage2_listener_id = str(parent_payload.get("listener_id") or "")
         if not stage2_listener_id:
+            # Compatibility for older active stage2 payload records that did
+            # not persist listener_id: match the currently listening transport
+            # with the same protocol and port.
+            parent_protocol = str(parent_payload.get("protocol") or "").lower()
+            try:
+                parent_port = int(parent_payload.get("port") or 0)
+            except (TypeError, ValueError):
+                parent_port = 0
+            for candidate in self.runtime.listeners.list():
+                if str(candidate.get("protocol") or "").lower() != parent_protocol:
+                    continue
+                try:
+                    candidate_port = int(candidate.get("port") or 0)
+                except (TypeError, ValueError):
+                    candidate_port = 0
+                if candidate_port == parent_port and candidate.get("status") in {"listening", "starting"}:
+                    stage2_listener_id = str(candidate.get("id") or "")
+                    break
+        if not stage2_listener_id:
             raise OnboardingError("fork parent has no stage2 listener")
         settings = parent_payload.get("settings") or {}
+        parent_base = str(parent_payload.get("public_base") or "").strip().rstrip("/")
+        if not parent_base:
+            parent_download = str(parent_payload.get("download_url") or "")
+            if "/p/" in parent_download:
+                parent_base = parent_download.split("/p/", 1)[0].rstrip("/")
         result = self._create_download(
             kind="fork",
             stage2_listener_id=stage2_listener_id,
@@ -1036,8 +1063,20 @@ class OnboardingManager:
                 "max_concurrent_tasks": int(settings.get("max_concurrent_tasks", 8)),
                 "fallback_after_seconds": float(settings.get("fallback_after_seconds", 300)),
             },
+            public_base=parent_base,
+            require_data_plane=False,
         )
         result["fork_parent_beacon_id"] = parent_payload.get("beacon_id", "")
+        # Return the compressed launcher in the encrypted control response so
+        # the child does not need to fetch it from the data plane.  This keeps
+        # fork working on remote/NAT/proxy-restricted targets and on both
+        # Linux and Windows.
+        download_url = str(result.get("download_url") or "")
+        download_token = download_url.rstrip("/").rsplit("/", 1)[-1] if download_url else ""
+        transient = self.runtime.active_payloads.get(download_token) or {}
+        launcher = str(transient.get("_normal_launcher") or "")
+        if launcher:
+            result["bootstrap_launcher"] = launcher
         return result
 
 

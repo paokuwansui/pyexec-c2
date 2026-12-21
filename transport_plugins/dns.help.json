@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "summary": "DNS 监听器协议插件：通过 Base32 TXT 记录承载小型加密帧，适合受限 DNS 出站环境，默认端口 5353。",
+  "usage": "listener.create protocol=dns host=0.0.0.0 port=5353 public_host=<可访问地址>",
+  "notes": "仅适合较小数据帧；大任务结果可能不适合 DNS 传输。",
+  "args": [],
+  "examples": [
+    "{\"action\":\"listener.create\",\"args\":{\"protocol\":\"dns\",\"host\":\"0.0.0.0\",\"port\":5353,\"public_host\":\"10.0.0.5\"}}"
+  ],
+  "quick": []
+}

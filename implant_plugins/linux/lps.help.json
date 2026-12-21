@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "summary": "列出目标系统当前进程，包含 PID、父进程、进程名等基础信息。",
+  "usage": "lps",
+  "notes": "只读操作。",
+  "args": [],
+  "examples": [
+    "lps",
+    "ps"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "system",
+      "module_label": "系统",
+      "label": "进程列表",
+      "description": "列出当前主机上的进程。",
+      "order": 20,
+      "command_template": "ps",
+      "fixed_args": {},
+      "params": []
+    }
+  ]
+}

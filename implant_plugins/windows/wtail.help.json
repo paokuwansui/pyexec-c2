@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "summary": "读取目标文件最后若干行内容，适合查看日志文件尾部。",
+  "usage": "wtail -n <行数> <路径>",
+  "notes": "只读操作。",
+  "args": [
+    {
+      "name": "path",
+      "label": "path",
+      "description": "文件路径",
+      "hint": "文件路径",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "lines",
+      "label": "lines",
+      "description": "读取行数，默认 20",
+      "hint": "读取行数，默认 20",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "encoding",
+      "label": "encoding",
+      "description": "文本编码，默认 utf-8",
+      "hint": "文本编码，默认 utf-8",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "wtail -n 50 C:\\Windows\\Temp/app.log",
+    "tail C:\\Windows\\win.ini 20"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "files",
+      "module_label": "文件",
+      "label": "读取文件尾部",
+      "description": "显示文件最后若干行。",
+      "order": 50,
+      "command_template": "tail {path} {lines}",
+      "fixed_args": {},
+      "params": [
+        {
+          "name": "path",
+          "task_arg": "path",
+          "label": "文件路径",
+          "hint": "要查看的文件路径。",
+          "description": "要查看的文件路径。",
+          "type": "path",
+          "required": true,
+          "default": "",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "auto",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        },
+        {
+          "name": "lines",
+          "task_arg": "lines",
+          "label": "显示行数",
+          "hint": "默认 20 行。",
+          "description": "默认 20 行。",
+          "type": "number",
+          "required": false,
+          "default": "20",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "none",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        }
+      ]
+    }
+  ]
+}

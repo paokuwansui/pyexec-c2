@@ -21,12 +21,21 @@ class TaskError(Exception):
     pass
 
 
+_PLUGIN_ALIASES = {
+    "masquerade": "processhide",
+    "lmasquerade": "lprocesshide",
+    "wmasquerade": "wprocesshide",
+}
+
+
 class TaskEngine:
     TASK_LEASE_SECONDS = 8.0
     MAX_RESULT_CHUNKS = 8192
     MAX_RESULT_CHUNK_BYTES = 1024 * 1024
     MAX_RESULT_TOTAL_BYTES = 64 * 1024 * 1024
-    EXECUTION_TIMEOUT_SECONDS = 1800.0
+    # 0 disables the automatic post-ACK execution timeout. Long-running tasks
+    # stay active until they return, are manually cancelled, or the server restarts.
+    EXECUTION_TIMEOUT_SECONDS = 0.0
 
     def __init__(self, store: FileStore, pipeline: CodeDeliveryPipeline):
         self.store = store
@@ -164,11 +173,12 @@ class TaskEngine:
         record = self.store.read_json(f"beacons/{beacon_id}/beacon.json", default={})
         platform = str(record.get("platform", "")).lower()
         prefix = "l" if platform == "linux" else "w" if platform == "windows" else ""
+        requested = _PLUGIN_ALIASES.get(plugin, plugin)
         # Exact, already-prefixed names are accepted as-is.
-        if self._plugin_exists(plugin):
-            return plugin
+        if self._plugin_exists(requested):
+            return requested
         if prefix:
-            prefixed = prefix + plugin
+            prefixed = prefix + requested
             if self._plugin_exists(prefixed):
                 return prefixed
         return plugin
@@ -264,7 +274,7 @@ class TaskEngine:
                     error = str(result.get("error", "") or "")
                     if compact and output_limit and len(output) > output_limit:
                         output = output[:output_limit] + "\n[output truncated in list view]"
-                    if compact and len(error) > 2000:
+                    if compact and output_limit and len(error) > 2000:
                         error = error[:2000] + "\n[error truncated in list view]"
                     record["output"] = output
                     record["error"] = error
@@ -279,7 +289,7 @@ class TaskEngine:
                 if output_limit and len(output) > output_limit:
                     record["output"] = output[:output_limit] + "\n[output truncated in list view]"
                 error = str(record.get("error") or "")
-                if len(error) > 2000:
+                if output_limit and len(error) > 2000:
                     record["error"] = error[:2000] + "\n[error truncated in list view]"
             tasks.append(self._public(record))
         tasks.sort(key=lambda item: item.get("created_at", ""), reverse=True)
@@ -392,13 +402,18 @@ class TaskEngine:
                 self._leases.pop(str(task_id), None)
                 record = self.store.read_json(f"tasks/{task_id}/task.json", default={})
                 if record:
-                    deadline = time.time() + float(self.EXECUTION_TIMEOUT_SECONDS)
-                    deadline_iso = (datetime.now().astimezone() + timedelta(seconds=float(self.EXECUTION_TIMEOUT_SECONDS))).isoformat()
+                    timeout_seconds = float(self.EXECUTION_TIMEOUT_SECONDS or 0)
                     record["acknowledged_at"] = now_iso()
-                    record["execution_deadline"] = deadline_iso
                     record["lease_until"] = None
+                    if timeout_seconds > 0:
+                        deadline = time.time() + timeout_seconds
+                        deadline_iso = (datetime.now().astimezone() + timedelta(seconds=timeout_seconds)).isoformat()
+                        record["execution_deadline"] = deadline_iso
+                        self._execution_deadlines[str(task_id)] = (beacon_id, deadline)
+                    else:
+                        record.pop("execution_deadline", None)
+                        self._execution_deadlines.pop(str(task_id), None)
                     self.store.write_json(f"tasks/{task_id}/task.json", record)
-                    self._execution_deadlines[str(task_id)] = (beacon_id, deadline)
                 acknowledged.append(str(task_id))
         return {"acknowledged": acknowledged, "count": len(acknowledged)}
 

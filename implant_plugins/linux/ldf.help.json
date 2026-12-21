@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "summary": "查看磁盘或文件系统空间使用情况，包括总容量、已用和剩余空间。",
+  "usage": "ldf [路径]",
+  "notes": "只读操作；Windows 上会列出所有可见盘符。",
+  "args": [
+    {
+      "name": "path",
+      "label": "path",
+      "description": "要查询的路径或磁盘",
+      "hint": "要查询的路径或磁盘",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "ldf",
+    "df"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "tools",
+      "module_label": "工具",
+      "label": "磁盘使用",
+      "description": "查看磁盘空间使用情况。",
+      "order": 20,
+      "command_template": "df {path}",
+      "fixed_args": {},
+      "params": [
+        {
+          "name": "path",
+          "task_arg": "path",
+          "label": "磁盘路径",
+          "hint": "要查询的挂载点或路径。",
+          "description": "要查询的挂载点或路径。",
+          "type": "path",
+          "required": false,
+          "default": "/",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "auto",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "summary": "通过 Windows OpenProcess / TerminateProcess 结束指定 PID 的进程，可指定退出码。",
+  "usage": "wkill <PID>",
+  "notes": "高风险操作；请先确认 PID。",
+  "args": [
+    {
+      "name": "pid",
+      "label": "pid",
+      "description": "目标进程 PID",
+      "hint": "目标进程 PID",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "exit_code",
+      "label": "exit_code",
+      "description": "TerminateProcess 使用的退出码，默认 1",
+      "hint": "TerminateProcess 使用的退出码，默认 1",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "wkill 1234",
+    "kill 1234"
+  ],
+  "quick": []
+}

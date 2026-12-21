@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "summary": "向指定进程发送终止信号或结束进程。Linux 使用 os.kill，Windows 使用 TerminateProcess。",
+  "usage": "lkill <PID>",
+  "notes": "高风险操作；请先用 ps 确认 PID。",
+  "args": [
+    {
+      "name": "pid",
+      "label": "pid",
+      "description": "目标进程 PID",
+      "hint": "目标进程 PID",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "signal",
+      "label": "signal",
+      "description": "Linux 信号值，默认 SIGTERM",
+      "hint": "Linux 信号值，默认 SIGTERM",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "exit_code",
+      "label": "exit_code",
+      "description": "Windows 退出码，默认 1",
+      "hint": "Windows 退出码，默认 1",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "lkill 1234"
+  ],
+  "quick": []
+}

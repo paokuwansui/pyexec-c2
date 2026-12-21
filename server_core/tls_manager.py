@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import ipaddress
 import re
@@ -46,6 +47,16 @@ def _local_addresses() -> list[str]:
 def cert_fingerprint(path: Path) -> str:
     cert = x509.load_pem_x509_certificate(Path(path).read_bytes())
     return hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()
+
+
+def cert_public_key_pin(path: Path) -> str:
+    """Return curl --pinnedpubkey SHA-256 SPKI value (base64, no prefix)."""
+    cert = x509.load_pem_x509_certificate(Path(path).read_bytes())
+    spki = cert.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    return base64.b64encode(hashlib.sha256(spki).digest()).decode("ascii")
 
 
 def generate_self_signed(config_dir: Path, common_name: str = "localhost") -> dict:

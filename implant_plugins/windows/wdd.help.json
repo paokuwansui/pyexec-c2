@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "summary": "按块读取或写入文件，支持偏移、长度、Base64 内容以及开始/追加/覆盖模式。主要用于文件下载与上传分片。",
+  "usage": "wdd read <路径> [偏移] [长度]",
+  "notes": "文件管理页面的浏览器上传与下载会自动调用此插件，一般无需手工填写 content_b64。",
+  "args": [
+    {
+      "name": "op",
+      "label": "op",
+      "description": "操作类型：read 或 write，默认 read",
+      "hint": "操作类型：read 或 write，默认 read",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "path",
+      "label": "path",
+      "description": "目标文件路径",
+      "hint": "目标文件路径",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "offset",
+      "label": "offset",
+      "description": "起始字节偏移",
+      "hint": "起始字节偏移",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "length",
+      "label": "length",
+      "description": "读写长度",
+      "hint": "读写长度",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "content_b64",
+      "label": "content_b64",
+      "description": "write 时的 Base64 内容",
+      "hint": "write 时的 Base64 内容",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "mode",
+      "label": "mode",
+      "description": "write 模式：write/start/append",
+      "hint": "write 模式：write/start/append",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "wdd read C:\\Windows\\win.ini 0 4096",
+    "dd read C:\\Windows\\win.ini 0 4096"
+  ],
+  "quick": []
+}

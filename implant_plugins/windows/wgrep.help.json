@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "summary": "在单个文件或目录中递归按正则表达式搜索文本行，可忽略大小写。",
+  "usage": "wgrep [-i] <正则表达式> [路径]",
+  "notes": "只读操作；正则语法使用 Python re 模块。",
+  "args": [
+    {
+      "name": "pattern",
+      "label": "pattern",
+      "description": "Python 正则表达式",
+      "hint": "Python 正则表达式",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "path",
+      "label": "path",
+      "description": "文件或目录路径，默认当前目录",
+      "hint": "文件或目录路径，默认当前目录",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "ignore_case",
+      "label": "ignore_case",
+      "description": "是否忽略大小写：-i",
+      "hint": "是否忽略大小写：-i",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "wgrep -i error C:\\Windows\\Temp",
+    "grep root C:\\Windows\\win.ini"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "files",
+      "module_label": "文件",
+      "label": "文本搜索",
+      "description": "在目录中搜索包含指定文本的文件。",
+      "order": 30,
+      "command_template": "grep {path} {pattern}",
+      "fixed_args": {},
+      "params": [
+        {
+          "name": "path",
+          "task_arg": "path",
+          "label": "搜索目录",
+          "hint": "搜索范围目录。",
+          "description": "搜索范围目录。",
+          "type": "path",
+          "required": false,
+          "default": "",
+          "placeholder": "",
+          "options": [],
+          "default_from": "cwd",
+          "quote": "auto",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        },
+        {
+          "name": "pattern",
+          "task_arg": "pattern",
+          "label": "搜索文本",
+          "hint": "要匹配的文本或正则。",
+          "description": "要匹配的文本或正则。",
+          "type": "text",
+          "required": false,
+          "default": "root",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "auto",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        }
+      ]
+    }
+  ]
+}

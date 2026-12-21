@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "summary": "列出当前 Beacon 进程内正在运行的任务及其状态。",
+  "usage": "wtasks",
+  "notes": "只读操作；用于确认是否有长任务仍在执行。",
+  "args": [],
+  "examples": [
+    "wtasks",
+    "tasks"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "tools",
+      "module_label": "工具",
+      "label": "运行中任务",
+      "description": "查看当前 Beacon 正在执行的任务列表。",
+      "order": 40,
+      "command_template": "tasks",
+      "fixed_args": {},
+      "params": []
+    }
+  ]
+}

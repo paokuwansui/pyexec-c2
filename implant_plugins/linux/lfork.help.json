@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "summary": "以相同回连参数再启动一个独立的 Beacon 进程，原进程和新进程彼此独立运行。",
+  "usage": "lfork",
+  "notes": "会产生额外的目标端 Beacon 进程，请注意资源占用和进程数量。",
+  "args": [],
+  "examples": [
+    "lfork",
+    "fork"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "tools",
+      "module_label": "工具",
+      "label": "独立 Fork",
+      "description": "派生一个参数完全相同的独立 Beacon 进程；两个进程互不依赖。",
+      "order": 80,
+      "command_template": "fork",
+      "fixed_args": {},
+      "params": []
+    }
+  ]
+}

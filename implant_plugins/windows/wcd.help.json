@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "summary": "切换 Beacon 当前工作目录，后续相对路径命令都以该目录为基准。",
+  "usage": "wcd <目录>",
+  "notes": "终端中可直接使用 cd <目录>。",
+  "args": [
+    {
+      "name": "path",
+      "label": "path",
+      "description": "目标目录路径",
+      "hint": "目标目录路径",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "wcd C:\\Windows\\Temp",
+    "cd C:\\Windows\\Temp"
+  ],
+  "quick": []
+}

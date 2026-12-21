@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "summary": "采集目标系统基础信息，包括操作系统、主机名、内核版本、架构、当前用户等。",
+  "usage": "wsysinfo",
+  "notes": "只读操作。",
+  "args": [],
+  "examples": [
+    "wsysinfo",
+    "sysinfo"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "system",
+      "module_label": "系统",
+      "label": "系统信息",
+      "description": "获取系统名称、内核版本和架构信息。",
+      "order": 10,
+      "command_template": "sysinfo",
+      "fixed_args": {},
+      "params": []
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "summary": "HTTP 监听器协议插件：把加密帧封装在最小 HTTP/1.1 请求中，默认端口 9002。",
+  "usage": "listener.create protocol=http host=0.0.0.0 port=9002 public_host=<可访问地址>",
+  "notes": "支持载荷回连；适合只能通过 HTTP 出站的网络环境。",
+  "args": [],
+  "examples": [
+    "{\"action\":\"listener.create\",\"args\":{\"protocol\":\"http\",\"host\":\"0.0.0.0\",\"port\":9002,\"public_host\":\"10.0.0.5\"}}"
+  ],
+  "quick": []
+}

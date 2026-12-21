@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "summary": "上线校验规则插件：载荷返回目标 CPU 核心数，服务端按 allow/deny 正则或数值阈值判断是否允许上线。",
+  "usage": "在 onboard.rules.add 的 plugin 字段中填写 onboard_cpu，而不是中文显示名。",
+  "notes": "属于服务端校验插件，不会作为任务下发到 Beacon。",
+  "args": [
+    {
+      "name": "allow_pattern",
+      "label": "allow_pattern",
+      "description": "允许匹配正则",
+      "hint": "允许匹配正则",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "deny_pattern",
+      "label": "deny_pattern",
+      "description": "拒绝匹配正则",
+      "hint": "拒绝匹配正则",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "threshold_operator",
+      "label": "threshold_operator",
+      "description": "数值比较符：> >= < <= == !=",
+      "hint": "数值比较符：> >= < <= == !=",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "threshold_value",
+      "label": "threshold_value",
+      "description": "CPU 核心数阈值",
+      "hint": "CPU 核心数阈值",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "{\"action\":\"onboard.rules.add\",\"args\":{\"name\":\"CPU 下限\",\"plugin\":\"onboard_cpu\",\"threshold_operator\":\">=\",\"threshold_value\":2,\"enabled\":true}}"
+  ],
+  "quick": []
+}

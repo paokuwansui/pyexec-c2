@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "summary": "合并后的当前 Beacon 进程隐藏/伪装插件。Linux 写入 /proc/self/comm、覆盖 /proc/self/cmdline argv 内存并更新 argv[0]，使 ps -ef 显示伪装名称而不是原始 Python 命令行；可选使用标准库 ctypes 增强 glibc 程序名，缺失 ctypes.CDLL 时自动回退到纯 /proc 实现。Windows 修改控制台标题和 argv[0]。",
+  "usage": "lprocesshide [新名称]",
+  "notes": "只修改当前进程显示身份，不修改磁盘文件；Linux comm 最长约 15 字节。ps -ef 仍会看到该进程，但显示伪装名称，不再暴露原始 Python 命令行。无第三方依赖。",
+  "args": [
+    {
+      "name": "new_name",
+      "label": "new_name",
+      "description": "希望显示的进程名称，省略时使用 systemd（Windows 为 svchost.exe）",
+      "hint": "希望显示的进程名称，省略时使用 systemd（Windows 为 svchost.exe）",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "lprocesshide systemd",
+    "processhide systemd",
+    "lprocesshide [kworker/0:0]"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "system",
+      "module_label": "系统",
+      "label": "修改进程显示名",
+      "description": "修改当前 Beacon 进程在 ps 中显示的名称。",
+      "order": 70,
+      "command_template": "processhide {new_name}",
+      "fixed_args": {},
+      "params": [
+        {
+          "name": "new_name",
+          "task_arg": "new_name",
+          "label": "进程显示名称",
+          "hint": "例如 systemd 或 kworker/0:0",
+          "description": "例如 systemd 或 kworker/0:0",
+          "type": "text",
+          "required": false,
+          "default": "systemd",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "auto",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        }
+      ]
+    }
+  ]
+}

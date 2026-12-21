@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "summary": "在 Beacon 进程内执行一段 Python 代码片段，并返回运行输出或 __result__ 结果。",
+  "usage": "python <Python 代码>",
+  "notes": "高风险代码执行；复杂脚本建议使用页面的“Python 脚本下发”面板（script.run），便于保存代码并查看完整输出。",
+  "args": [
+    {
+      "name": "code",
+      "label": "code",
+      "description": "要执行的 Python 代码",
+      "hint": "要执行的 Python 代码",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "python \"import os; print(os.getcwd())\""
+  ],
+  "quick": []
+}

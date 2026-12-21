@@ -64,7 +64,6 @@ class FileStore:
             "events",
             "approvals",
             "scripts",
-            "proxy",
         ):
             path = self.root / name
             path.mkdir(parents=True, exist_ok=True)

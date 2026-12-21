@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "summary": "通过 Windows EnumProcesses / QueryFullProcessImageNameW 列出当前进程 PID 和可执行文件名。",
+  "usage": "wps",
+  "notes": "只读操作。",
+  "args": [],
+  "examples": [
+    "ps",
+    "wps"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "system",
+      "module_label": "系统",
+      "label": "进程列表",
+      "description": "列出当前主机上的进程。",
+      "order": 20,
+      "command_template": "ps",
+      "fixed_args": {},
+      "params": []
+    }
+  ]
+}

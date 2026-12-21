@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "summary": "复制目标文件或目录到新路径，可控制是否覆盖已存在的目标。",
+  "usage": "wcp <源路径> <目标路径>",
+  "notes": "复制目录时会递归处理；写磁盘操作，需要相应权限。",
+  "args": [
+    {
+      "name": "source",
+      "label": "source",
+      "description": "源文件或目录",
+      "hint": "源文件或目录",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "target",
+      "label": "target",
+      "description": "目标路径",
+      "hint": "目标路径",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "overwrite",
+      "label": "overwrite",
+      "description": "目标存在时是否覆盖",
+      "hint": "目标存在时是否覆盖",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "wcp C:\\Windows\\Temp\\source.txt C:\\Windows\\Temp\\target.txt"
+  ],
+  "quick": []
+}

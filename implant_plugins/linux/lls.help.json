@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "summary": "列出指定目录下的文件和子目录，包括名称、类型、大小和修改时间。",
+  "usage": "lls [目录]",
+  "notes": "只读操作。",
+  "args": [
+    {
+      "name": "path",
+      "label": "path",
+      "description": "要列出的目录，默认当前工作目录",
+      "hint": "要列出的目录，默认当前工作目录",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "lls /tmp",
+    "ls /tmp"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "files",
+      "module_label": "文件",
+      "label": "列出目录",
+      "description": "列出目录下的文件、权限、大小和修改时间。",
+      "order": 10,
+      "command_template": "ls {path}",
+      "fixed_args": {},
+      "params": [
+        {
+          "name": "path",
+          "task_arg": "path",
+          "label": "目录路径",
+          "hint": "要列出的绝对或相对目录，留空使用当前目录。",
+          "description": "要列出的绝对或相对目录，留空使用当前目录。",
+          "type": "path",
+          "required": false,
+          "default": "",
+          "placeholder": "",
+          "options": [],
+          "default_from": "cwd",
+          "quote": "auto",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        }
+      ]
+    }
+  ]
+}

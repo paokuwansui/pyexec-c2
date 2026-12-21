@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "summary": "读取目标进程当前的环境变量列表，用于确认运行环境、路径或代理配置。",
+  "usage": "wenv",
+  "notes": "只读操作。",
+  "args": [],
+  "examples": [
+    "wenv",
+    "env"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "system",
+      "module_label": "系统",
+      "label": "环境变量",
+      "description": "显示当前进程环境变量。",
+      "order": 60,
+      "command_template": "env",
+      "fixed_args": {},
+      "params": []
+    }
+  ]
+}

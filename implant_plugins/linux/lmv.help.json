@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "summary": "移动或重命名目标端文件、目录。",
+  "usage": "lmv <源路径> <目标路径>",
+  "notes": "写磁盘操作；跨文件系统移动时按实际文件系统行为执行。",
+  "args": [
+    {
+      "name": "source",
+      "label": "source",
+      "description": "源文件或目录",
+      "hint": "源文件或目录",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "target",
+      "label": "target",
+      "description": "目标路径",
+      "hint": "目标路径",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "lmv /tmp/source.txt /tmp/target.txt"
+  ],
+  "quick": []
+}

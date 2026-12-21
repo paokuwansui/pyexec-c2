@@ -9,6 +9,7 @@ from typing import Any
 
 from .code_sanitizer import strip_comments
 from .plugin_help import get_plugin_help, resolve_plugin_help
+from .plugin_help_files import HelpFileError, delete_help_file, load_help_file, save_help_file, sidecar_path
 
 
 class PluginError(Exception):
@@ -27,6 +28,71 @@ class PluginLoader:
             path.mkdir(parents=True, exist_ok=True)
         self._modules: dict[tuple[str, str], Any] = {}
         self.errors: dict[str, str] = {}
+
+    @staticmethod
+    def _compact_quick_for_snapshot(quick_items: list[dict]) -> list[dict]:
+        compact: list[dict] = []
+        for quick in quick_items or []:
+            if not isinstance(quick, dict) or quick.get("enabled") is False:
+                continue
+            item: dict = {}
+            module = str(quick.get("module") or "other")
+            item["module"] = module
+            module_label = str(quick.get("module_label") or "")
+            if module_label and module_label != module:
+                item["module_label"] = module_label
+            item["label"] = str(quick.get("label") or "")
+            if quick.get("description"):
+                item["description"] = str(quick["description"])
+            order = quick.get("order", 100)
+            if order not in (None, "", 100, 100.0):
+                item["order"] = order
+            item["command_template"] = str(quick.get("command_template") or "")
+            params: list[dict] = []
+            for param in quick.get("params") or []:
+                if not isinstance(param, dict):
+                    continue
+                pitem: dict = {"name": str(param.get("name") or "")}
+                if not pitem["name"]:
+                    continue
+                label = str(param.get("label") or "")
+                if label and label != pitem["name"]:
+                    pitem["label"] = label
+                if param.get("hint") or param.get("description"):
+                    pitem["hint"] = str(param.get("hint") or param.get("description"))
+                ptype = str(param.get("type") or "text")
+                if ptype != "text":
+                    pitem["type"] = ptype
+                if param.get("required"):
+                    pitem["required"] = True
+                default = param.get("default", False if ptype == "checkbox" else "")
+                if default not in ("", False, None):
+                    pitem["default"] = default
+                if param.get("placeholder"):
+                    pitem["placeholder"] = str(param["placeholder"])
+                if param.get("options"):
+                    pitem["options"] = param["options"]
+                if param.get("default_from"):
+                    pitem["default_from"] = str(param["default_from"])
+                default_quote = "none" if ptype in {"number", "checkbox", "select"} else "auto"
+                quote = str(param.get("quote") or default_quote)
+                if quote != default_quote:
+                    pitem["quote"] = quote
+                if param.get("omit_if_empty"):
+                    pitem["omit_if_empty"] = True
+                if param.get("prefix"):
+                    pitem["prefix"] = str(param["prefix"])
+                if param.get("suffix"):
+                    pitem["suffix"] = str(param["suffix"])
+                task_arg = str(param.get("task_arg") or "")
+                if task_arg and task_arg != pitem["name"]:
+                    pitem["task_arg"] = task_arg
+                params.append(pitem)
+            item["params"] = params
+            if quick.get("fixed_args"):
+                item["fixed_args"] = quick["fixed_args"]
+            compact.append(item)
+        return compact
 
     def _path(self, kind: str, name: str) -> Path:
         if kind not in self.dirs:
@@ -84,10 +150,21 @@ class PluginLoader:
                 else:
                     meta["display_name"] = rel
                 # Help is server-side metadata only; it is never included in
-                # the source delivered to an implant.
-                meta["help"] = get_plugin_help(current_kind, rel[:-3], manifest or {})
+                # the source delivered to an implant.  Co-located
+                # <plugin>.help.json files take precedence over the legacy
+                # central catalog.
+                help_data = get_plugin_help(current_kind, rel[:-3], manifest or {}, plugin_path=path)
+                meta["help"] = help_data
+                meta["quick"] = list(help_data.get("quick") or [])
+                meta["help_source"] = help_data.get("help_source") or help_data.get("source") or "auto_fallback"
                 if compact:
-                    meta = {key: meta[key] for key in ("kind", "name", "display_name", "platform", "commands", "risk", "error") if key in meta and meta[key] not in (None, "")}
+                    compact_meta = {key: meta[key] for key in ("kind", "name", "display_name", "platform", "commands", "risk", "error") if key in meta and meta[key] not in (None, "")}
+                    compact_quick = self._compact_quick_for_snapshot(meta["quick"])
+                    if compact_quick:
+                        compact_meta["quick"] = compact_quick
+                    if help_data.get("help_valid") is False:
+                        compact_meta["help_valid"] = False
+                    meta = compact_meta
                 result.append(meta)
         return result
 
@@ -103,6 +180,10 @@ class PluginLoader:
             raise PluginError(f"plugin not found: {kind}/{safe_name}")
         self._modules.pop(self._module_key(kind, path), None)
         path.unlink()
+        try:
+            delete_help_file(path)
+        except Exception:
+            pass
         return {"kind": kind, "name": safe_name, "deleted": True}
 
     def _extract_manifest(self, source: str) -> dict | None:
@@ -282,3 +363,79 @@ async def stop(handle):
                     errors[f"{kind}:{name}"] = str(exc)
         self.errors.update(errors)
         return errors
+
+
+    def _plugin_path_and_manifest(self, kind: str, name: str) -> tuple[Path, str, dict]:
+        clean = str(name or "").strip().replace("\\", "/")
+        if clean.endswith(".py"):
+            clean = clean[:-3]
+        path = self._path(kind, clean + ".py")
+        if not path.exists():
+            raise PluginError(f"plugin not found: {kind}/{clean}")
+        source = path.read_text(encoding="utf-8", errors="replace")
+        manifest = self._extract_manifest(source) or {}
+        return path, clean, manifest
+
+    def _draft_help_json(self, kind: str, name: str, manifest: dict, help_data: dict) -> str:
+        import json
+        args = []
+        for item in help_data.get("args") or []:
+            if not isinstance(item, dict):
+                continue
+            entry = {
+                "name": str(item.get("name") or ""),
+                "description": str(item.get("description") or item.get("hint") or ""),
+                "required": bool(item.get("required", False)),
+            }
+            if item.get("type"):
+                entry["type"] = item.get("type")
+            if entry["name"]:
+                args.append(entry)
+        draft = {
+            "schema": 1,
+            "summary": str(help_data.get("summary") or ""),
+            "usage": str(help_data.get("usage") or ""),
+            "notes": str(help_data.get("notes") or ""),
+            "args": args,
+            "examples": [str(item) for item in (help_data.get("examples") or [])],
+            "quick": list(help_data.get("quick") or []),
+        }
+        return json.dumps(draft, ensure_ascii=False, indent=2) + "\n"
+
+    def help_detail(self, kind: str, name: str) -> dict:
+        path, clean, manifest = self._plugin_path_and_manifest(kind, name)
+        sidecar = load_help_file(path, manifest)
+        help_data = get_plugin_help(kind, clean, manifest, plugin_path=path)
+        raw = ""
+        if sidecar and isinstance(sidecar.get("raw"), str):
+            raw = sidecar["raw"]
+        if not raw:
+            raw = self._draft_help_json(kind, clean, manifest, help_data)
+        return {
+            "kind": kind,
+            "name": clean,
+            "help": help_data,
+            "help_raw": raw,
+            "help_path": str(sidecar_path(path)),
+            "help_source": help_data.get("help_source") or help_data.get("source") or "auto_fallback",
+            "help_valid": help_data.get("help_valid", True),
+            "help_error": help_data.get("help_error", ""),
+            "help_exists": bool(sidecar and sidecar.get("exists")),
+            "quick": list(help_data.get("quick") or []),
+            "manifest": manifest,
+        }
+
+    def save_help(self, kind: str, name: str, help_payload: Any) -> dict:
+        path, clean, manifest = self._plugin_path_and_manifest(kind, name)
+        try:
+            save_help_file(path, help_payload, manifest)
+        except HelpFileError as exc:
+            raise PluginError(str(exc)) from exc
+        return self.help_detail(kind, clean)
+
+    def reset_help(self, kind: str, name: str) -> dict:
+        path, clean, _manifest = self._plugin_path_and_manifest(kind, name)
+        removed = delete_help_file(path)
+        detail = self.help_detail(kind, clean)
+        detail["removed"] = removed
+        return detail

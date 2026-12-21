@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "summary": "SOCKS5 反向隧道长任务插件：主动回连服务端隧道端口，维护多路复用连接池并转发目标 TCP 连接。",
+  "usage": "socks start | socks status | socks stop",
+  "args": [
+    {
+      "name": "beacon_id",
+      "label": "Beacon ID",
+      "description": "服务端下发的 Beacon 标识",
+      "type": "text",
+      "required": true
+    },
+    {
+      "name": "session_id",
+      "label": "会话 ID",
+      "description": "一次性隧道会话标识",
+      "type": "text",
+      "required": true
+    },
+    {
+      "name": "secret",
+      "label": "会话密钥",
+      "description": "HMAC 握手密钥，仅本次会话有效",
+      "type": "text",
+      "required": true
+    },
+    {
+      "name": "tunnel_host",
+      "label": "隧道地址",
+      "description": "服务端反向隧道监听地址",
+      "type": "text",
+      "required": true
+    },
+    {
+      "name": "tunnel_port",
+      "label": "隧道端口",
+      "description": "服务端反向隧道监听端口",
+      "type": "number",
+      "required": true
+    },
+    {
+      "name": "pool_size",
+      "label": "隧道池大小",
+      "description": "回连服务端的反向隧道数量",
+      "type": "number",
+      "default": "2"
+    }
+  ],
+  "examples": [
+    "socks start",
+    "socks status",
+    "socks stop"
+  ],
+  "notes": "通常由 Beacon 终端 socks 命令自动下发并作为长任务运行；目标端不写磁盘，不创建锁文件。",
+  "quick": []
+}

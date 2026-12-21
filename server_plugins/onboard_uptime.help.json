@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "summary": "上线校验规则插件：载荷返回系统运行时长（秒），服务端按正则或数值阈值校验。",
+  "usage": "在 onboard.rules.add 的 plugin 字段中填写 onboard_uptime。",
+  "notes": "服务端校验插件，不会下发到载荷端。",
+  "args": [
+    {
+      "name": "allow_pattern",
+      "label": "allow_pattern",
+      "description": "允许匹配正则",
+      "hint": "允许匹配正则",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "deny_pattern",
+      "label": "deny_pattern",
+      "description": "拒绝匹配正则",
+      "hint": "拒绝匹配正则",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "threshold_operator",
+      "label": "threshold_operator",
+      "description": "数值比较符",
+      "hint": "数值比较符",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "threshold_value",
+      "label": "threshold_value",
+      "description": "运行时长秒数阈值",
+      "hint": "运行时长秒数阈值",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "{\"action\":\"onboard.rules.add\",\"args\":{\"name\":\"最短运行时间\",\"plugin\":\"onboard_uptime\",\"threshold_operator\":\">=\",\"threshold_value\":300,\"enabled\":true}}"
+  ],
+  "quick": []
+}

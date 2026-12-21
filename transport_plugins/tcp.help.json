@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "summary": "TCP 监听器协议插件：使用长度前缀 + 加密帧进行 Beacon 回连，默认端口 9001。",
+  "usage": "listener.create protocol=tcp host=0.0.0.0 port=9001 public_host=<可访问地址>",
+  "notes": "支持载荷回连；修改监听器后可用 listener.start / restart 生效。",
+  "args": [],
+  "examples": [
+    "{\"action\":\"listener.create\",\"args\":{\"protocol\":\"tcp\",\"host\":\"0.0.0.0\",\"port\":9001,\"public_host\":\"10.0.0.5\"}}"
+  ],
+  "quick": []
+}

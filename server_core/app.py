@@ -35,6 +35,11 @@ def create_app(runtime: ServerRuntime) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await runtime.listeners.start_all()
+        if runtime.proxy._config.get("enabled") and not runtime.proxy._is_running():
+            try:
+                await runtime.proxy.start()
+            except Exception:
+                pass
         if runtime.data_plane._config.get("enabled") and runtime.data_plane._status != "listening":
             try:
                 await runtime.data_plane.start(
@@ -47,8 +52,8 @@ def create_app(runtime: ServerRuntime) -> FastAPI:
                 # Keep the control plane available and expose the error through data_plane.get().
                 pass
         yield
+        await runtime.proxy.stop(persist_disabled=False)
         await runtime.data_plane.stop(persist_disabled=False)
-        await runtime.proxy.stop()
         await runtime.listeners.stop_all()
 
     app = FastAPI(title="PyExec2 Rebuild", docs_url=None, redoc_url=None, lifespan=lifespan, openapi_url=None)

@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "summary": "列出目标系统当前 TCP/UDP 网络连接和监听状态。",
+  "usage": "lnetstat",
+  "notes": "只读操作；Linux 读取 /proc/net，Windows 使用 GetExtendedTcpTable。",
+  "args": [],
+  "examples": [
+    "lnetstat",
+    "netstat"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "system",
+      "module_label": "系统",
+      "label": "网络连接",
+      "description": "列出当前网络连接和监听端口。",
+      "order": 30,
+      "command_template": "netstat",
+      "fixed_args": {},
+      "params": []
+    }
+  ]
+}

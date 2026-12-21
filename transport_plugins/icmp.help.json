@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "summary": "ICMP 监听器协议插件占位项：当前 v1 版本尚未实现，处于禁用状态。",
+  "usage": "暂不支持通过 listener.create 启动 ICMP 监听器。",
+  "notes": "该协议已在插件清单中标记 disabled=true，启动会报未实现错误；请使用 TCP/UDP/HTTP/HTTPS/DNS。",
+  "args": [],
+  "examples": [],
+  "quick": []
+}

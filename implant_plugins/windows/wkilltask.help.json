@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "summary": "强制终止 Beacon 上正在运行的任务，通过任务 ID 指定目标。",
+  "usage": "wkilltask <task_id>",
+  "notes": "只能终止当前 Beacon 正在运行的任务；不影响服务端排队任务。",
+  "args": [
+    {
+      "name": "task_id",
+      "label": "task_id",
+      "description": "要终止的任务 ID",
+      "hint": "要终止的任务 ID",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "wkilltask task_xxxxxxxxx"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "tools",
+      "module_label": "工具",
+      "label": "终止运行任务",
+      "description": "强制终止指定的正在运行任务。",
+      "order": 50,
+      "command_template": "killtask {task_id}",
+      "fixed_args": {},
+      "params": [
+        {
+          "name": "task_id",
+          "task_arg": "task_id",
+          "label": "任务 ID",
+          "hint": "从“运行中任务”结果中复制的 task_... ID。",
+          "description": "从“运行中任务”结果中复制的 task_... ID。",
+          "type": "text",
+          "required": true,
+          "default": "",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "auto",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        }
+      ]
+    }
+  ]
+}

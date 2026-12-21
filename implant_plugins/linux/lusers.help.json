@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "summary": "读取目标系统用户上下文：Linux 读取 /etc/passwd；Windows 读取当前用户名/域及环境变量（不枚举全部本地账户）。",
+  "usage": "lusers",
+  "notes": "只读操作。",
+  "args": [],
+  "examples": [
+    "lusers",
+    "users"
+  ],
+  "quick": []
+}

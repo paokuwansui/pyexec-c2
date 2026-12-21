@@ -1,0 +1,137 @@
+{
+  "schema": 1,
+  "summary": "使用 Python 并发 TCP connect 扫描指定主机的端口范围，返回开放端口。",
+  "usage": "nmap <主机> [端口范围/列表] [超时秒]",
+  "notes": "只读探测；不依赖外部 nmap 程序。",
+  "args": [
+    {
+      "name": "host",
+      "label": "host",
+      "description": "目标主机 IP 或域名",
+      "hint": "目标主机 IP 或域名",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "ports",
+      "label": "ports",
+      "description": "端口范围或逗号列表，例如 1-1024 或 80,443",
+      "hint": "端口范围或逗号列表，例如 1-1024 或 80,443",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "timeout",
+      "label": "timeout",
+      "description": "单个端口连接超时秒数，默认 0.5",
+      "hint": "单个端口连接超时秒数，默认 0.5",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "workers",
+      "label": "workers",
+      "description": "并发线程数，默认 100",
+      "hint": "并发线程数，默认 100",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "nmap 10.0.0.5 1-1024",
+    "nmap 10.0.0.5 22,80,443 0.8"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "network",
+      "module_label": "网络",
+      "label": "端口扫描",
+      "description": "扫描目标主机的端口范围。",
+      "order": 20,
+      "command_template": "nmap {host} {ports}",
+      "fixed_args": {},
+      "params": [
+        {
+          "name": "host",
+          "task_arg": "host",
+          "label": "目标主机 / IP",
+          "hint": "要扫描的主机名或 IP。",
+          "description": "要扫描的主机名或 IP。",
+          "type": "text",
+          "required": false,
+          "default": "127.0.0.1",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "auto",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        },
+        {
+          "name": "ports",
+          "task_arg": "ports",
+          "label": "端口范围",
+          "hint": "例如 1-1024 或 22,80,443。",
+          "description": "例如 1-1024 或 22,80,443。",
+          "type": "text",
+          "required": false,
+          "default": "1-1024",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "auto",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        }
+      ]
+    },
+    {
+      "enabled": true,
+      "module": "network",
+      "module_label": "网络",
+      "label": "常用端口",
+      "description": "扫描 22/80/443/445/3389 等常用端口。",
+      "order": 21,
+      "command_template": "nmap {host} 22,80,443,445,3389",
+      "fixed_args": {},
+      "params": [
+        {
+          "name": "host",
+          "task_arg": "host",
+          "label": "目标主机 / IP",
+          "hint": "要扫描的主机名或 IP。",
+          "description": "要扫描的主机名或 IP。",
+          "type": "text",
+          "required": false,
+          "default": "127.0.0.1",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "auto",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        }
+      ]
+    }
+  ]
+}

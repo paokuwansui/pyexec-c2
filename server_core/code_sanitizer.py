@@ -74,17 +74,37 @@ def strip_comments(source: str, filename: str = "<implant>") -> SanitizedCode:
             line for index, line in enumerate(normalized.splitlines())
             if index not in string_lines
         ) + ("\n" if normalized.endswith("\n") else "")
-    tokens = []
     removed = len(string_lines)
+    comment_spans: dict[int, list[tuple[int, int]]] = {}
     try:
         for tok in tokenize.generate_tokens(io.StringIO(normalized).readline):
             if tok.type == tokenize.COMMENT:
                 removed += 1
-                continue
-            tokens.append((tok.type, tok.string))
-        stripped = tokenize.untokenize(tokens)
+                comment_spans.setdefault(tok.start[0] - 1, []).append((tok.start[1], tok.end[1]))
     except (tokenize.TokenError, IndentationError, SyntaxError) as exc:
         raise ValueError(f"cannot tokenize Python source: {exc}") from exc
+    # Remove only the exact comment character spans.  Rebuilding the entire
+    # token stream with tokenize.untokenize() corrupts f-string expressions on
+    # Python 3.12+ (for example {value!r} becomes {value !r }, which is a
+    # SyntaxError on Python 3.6/3.8).  Deleting comment slices preserves the
+    # original source text and keeps delivered payloads compatible with older
+    # target interpreters.
+    if comment_spans:
+        lines = normalized.splitlines(keepends=True)
+        for line_index, spans in comment_spans.items():
+            if line_index < 0 or line_index >= len(lines):
+                continue
+            line = lines[line_index]
+            content = line.rstrip("\r\n")
+            ending = line[len(content):]
+            for start_col, end_col in sorted(spans, reverse=True):
+                start = max(0, min(int(start_col), len(content)))
+                end = max(start, min(int(end_col), len(content)))
+                content = content[:start] + content[end:]
+            lines[line_index] = content + ending
+        stripped = "".join(lines)
+    else:
+        stripped = normalized
     try:
         compile(stripped, filename, "exec")
     except SyntaxError as exc:

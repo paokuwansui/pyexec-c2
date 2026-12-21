@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "summary": "从指定目录递归查找名称匹配通配符的文件和目录，并限制返回数量。",
+  "usage": "lfind <起始目录> <通配符>",
+  "notes": "只读操作，不读取文件内容。",
+  "args": [
+    {
+      "name": "path",
+      "label": "path",
+      "description": "搜索起始目录，默认当前目录",
+      "hint": "搜索起始目录，默认当前目录",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "pattern",
+      "label": "pattern",
+      "description": "文件名通配符，默认 *",
+      "hint": "文件名通配符，默认 *",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "limit",
+      "label": "limit",
+      "description": "最大返回条数，默认 2000",
+      "hint": "最大返回条数，默认 2000",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "lfind /tmp *.log",
+    "find /tmp *.conf"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "files",
+      "module_label": "文件",
+      "label": "文件查找",
+      "description": "按通配符查找目录中的文件。",
+      "order": 20,
+      "command_template": "find {path} {pattern}",
+      "fixed_args": {},
+      "params": [
+        {
+          "name": "path",
+          "task_arg": "path",
+          "label": "搜索目录",
+          "hint": "从哪个目录开始查找。",
+          "description": "从哪个目录开始查找。",
+          "type": "path",
+          "required": false,
+          "default": "",
+          "placeholder": "",
+          "options": [],
+          "default_from": "cwd",
+          "quote": "auto",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        },
+        {
+          "name": "pattern",
+          "task_arg": "pattern",
+          "label": "文件匹配",
+          "hint": "通配符或模式，例如 *.log。",
+          "description": "通配符或模式，例如 *.log。",
+          "type": "text",
+          "required": false,
+          "default": "*",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "auto",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        }
+      ]
+    }
+  ]
+}

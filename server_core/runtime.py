@@ -20,9 +20,9 @@ from .file_manager import FileManager
 from .data_plane import DataPlaneManager, DataPlaneError
 from .listener_manager import ListenerError, ListenerManager
 from .onboarding import OnboardingManager, OnboardingError
+from .proxy_manager import ProxyManager
 from .plugin_loader import PluginError, PluginLoader
 from .crypto import open_seal, seal
-from .proxy_manager import ProxyManager
 from .implant_transports import get_transport_source
 from .task_engine import TaskEngine, TaskError
 
@@ -50,13 +50,18 @@ READ_ONLY_ACTIONS = {
     "plugin.list",
     "plugin.show",
     "plugin.help",
+    "plugin.help.get",
     "ui.snapshot",
     "audit.tail",
     "approval.list",
     "approval.show",
     "approval.pending",
     "server.capabilities",
-    "proxy.info",
+    "proxy.get",
+    "proxy.logs",
+    "proxy.beacon.list",
+    "proxy.beacon.status",
+    "proxy.connection.list",
     "onboard.rules.list",
     "onboard.registrations.list",
     "file.artifact.list",
@@ -87,8 +92,12 @@ KNOWN_ACTIONS = frozenset({
     "onboard.rules.delete", "onboard.rules.list", "onboard.rules.update",
     "payload.generate_onetime", "payload.generate_registration", "payload.list", "payload.obfuscate",
     "payload.revoke", "payload.rotate", "payload.show", "payload.ttl", "plugin.create", "plugin.delete",
-    "plugin.help", "plugin.list", "plugin.reload", "plugin.save", "plugin.show", "protocol.upgrade",
-    "proxy.info", "proxy.start", "proxy.stop", "result.get", "script.run", "server.capabilities",
+    "plugin.help", "plugin.help.get", "plugin.help.reset", "plugin.help.save",
+    "plugin.list", "plugin.reload", "plugin.save", "plugin.show", "protocol.upgrade",
+    "proxy.get", "proxy.logs", "proxy.logs.clear", "proxy.config.set", "proxy.start", "proxy.stop", "proxy.password.reset",
+    "proxy.beacon.list", "proxy.beacon.status", "proxy.beacon.start", "proxy.beacon.stop", "proxy.beacon.select",
+    "proxy.connection.list", "proxy.connection.close", "proxy.connection.close_all",
+    "result.get", "script.run", "server.capabilities",
     "server.config.get", "server.config.set", "server.report", "server.status", "task.cancel", "task.create",
     "task.list", "task.show", "tls.self_signed", "ui.snapshot",
 })
@@ -111,10 +120,10 @@ class ServerRuntime:
         self.plugins = PluginLoader(settings.workdir)
         self.tasks = TaskEngine(self.store, self.pipeline)
         self.listeners = ListenerManager(self)
-        self.proxy = ProxyManager(self)
         self.onboarding = OnboardingManager(self)
         self.file_manager = FileManager(self)
         self.data_plane = DataPlaneManager(self)
+        self.proxy = ProxyManager(self)
         self.active_payloads: dict[str, dict] = {}
         self.payload_sources: dict[str, str] = {}
         self._seen_nonces: dict[str, float] = {}
@@ -627,7 +636,7 @@ class ServerRuntime:
             "server_time": now_iso(),
         }
         if auto_mode:
-            response["interval_hint"] = 2
+            response["interval_hint"] = 1
         valid_upgrades = []
         for upgrade in upgrade_requests:
             try:
@@ -1080,6 +1089,47 @@ class ServerRuntime:
         if action == "file.memexec":
             self.data_plane.ensure_ready()
             return self.file_manager.memexec(args)
+        if action == "proxy.get":
+            return self.proxy.get(include_stashed=bool(args.get("include_stashed", False)))
+        if action == "proxy.logs":
+            return self.proxy.logs(int(args.get("limit", 200) or 200))
+        if action == "proxy.logs.clear":
+            return self.proxy.clear_logs()
+        if action == "proxy.config.set":
+            payload = dict(args or {})
+            apply = bool(payload.pop("apply", False))
+            incoming = payload.get("config") if isinstance(payload.get("config"), dict) else payload
+            self.proxy.update_config(incoming)
+            if apply:
+                if self.proxy._running:
+                    await self.proxy.stop(persist_disabled=False)
+                if self.proxy._config.get("enabled"):
+                    await self.proxy.start()
+            return self.proxy.get()
+        if action == "proxy.start":
+            await self.proxy.start()
+            return self.proxy.get()
+        if action == "proxy.stop":
+            await self.proxy.stop()
+            return self.proxy.get()
+        if action == "proxy.password.reset":
+            return self.proxy.reset_password(args.get("password"))
+        if action == "proxy.beacon.select":
+            return self.proxy.select_beacon(args.get("mode"), args.get("beacon_id"))
+        if action == "proxy.beacon.list":
+            return self.proxy.get(include_stashed=bool(args.get("include_stashed", False))).get("beacons", [])
+        if action == "proxy.beacon.status":
+            return self.proxy.beacon_status(args.get("beacon_id", ""))
+        if action == "proxy.beacon.start":
+            return self.proxy.start_beacon_session(args.get("beacon_id", ""))
+        if action == "proxy.beacon.stop":
+            return self.proxy.stop_beacon_session(args.get("beacon_id", ""))
+        if action == "proxy.connection.list":
+            return self.proxy.get().get("connections", [])
+        if action == "proxy.connection.close":
+            return self.proxy.close_connection(args.get("connection_id", ""))
+        if action == "proxy.connection.close_all":
+            return self.proxy.close_all_connections(args.get("beacon_id", ""))
         if action in {"payload.list", "payload.show"}:
             from .payload_builder import PayloadBuilder
             self._prune_expired_active_payloads()
@@ -1234,11 +1284,18 @@ class ServerRuntime:
         if action == "task.create":
             return self._task_create(args)
         if action == "task.list":
+            raw_output_limit = args.get("output_limit", 1200)
+            if raw_output_limit is None or raw_output_limit == "":
+                raw_output_limit = 1200
+            try:
+                output_limit = max(0, int(raw_output_limit))
+            except (TypeError, ValueError):
+                output_limit = 1200
             tasks = self.tasks.list_tasks(
                 beacon_id=args.get("beacon_id"),
                 limit=int(args.get("limit", 200) or 200),
                 compact=bool(args.get("compact", False)),
-                output_limit=int(args.get("output_limit", 1200) or 1200),
+                output_limit=output_limit,
             )
             return [self._redact_task_for_ai(item) for item in tasks] if actor != "human" else tasks
         if action == "task.show":
@@ -1286,7 +1343,18 @@ class ServerRuntime:
             kind = str(args.get("kind", "implant"))
             name = str(args.get("name", ""))
             source = self.plugins.read_source(kind, name)
-            return {"kind": kind, "name": name, "source": source}
+            detail = self.plugins.help_detail(kind, name)
+            detail["source"] = source
+            return detail
+        if action == "plugin.help.get":
+            return self.plugins.help_detail(str(args.get("kind", "implant")), str(args.get("name", "")))
+        if action == "plugin.help.save":
+            kind = str(args.get("kind", "implant"))
+            name = str(args.get("name", ""))
+            payload = args.get("help") if "help" in args else args.get("content", "")
+            return self.plugins.save_help(kind, name, payload)
+        if action == "plugin.help.reset":
+            return self.plugins.reset_help(str(args.get("kind", "implant")), str(args.get("name", "")))
         if action == "plugin.create":
             return self.plugins.create(
                 str(args.get("kind", "implant")),
@@ -1304,36 +1372,6 @@ class ServerRuntime:
             return self.plugins.reload(str(args.get("kind", "implant")), str(args.get("name", "")))
         if action == "audit.tail":
             return self.store.recent_events(limit=int(args.get("limit", 200)))
-        if action == "proxy.info":
-            return self._proxy_public(actor, self.proxy.info())
-        if action == "proxy.start":
-            raw_username = str(args.get("username") or "").strip()
-            raw_password = str(args.get("password") or "")
-            if not raw_username and not raw_password:
-                # Reuse the stored SOCKS5 credentials. This lets an AI worker
-                # start/restart the proxy without ever seeing the password.
-                username = None
-                password = None
-            elif not raw_username or not raw_password:
-                raise RuntimeErrorBase("proxy username and password must be provided together")
-            else:
-                username = raw_username
-                password = raw_password
-            explicit_port = args.get("port") if "port" in args else None
-            await self.proxy.start(
-                port=explicit_port,
-                username=username,
-                password=password,
-            )
-            data = self._proxy_public(actor, self.proxy.info())
-            data["status"] = "started"
-            data["requested_port"] = int(explicit_port) if explicit_port not in (None, "") else data["port"]
-            return data
-        if action == "proxy.stop":
-            await self.proxy.stop()
-            data = self._proxy_public(actor, self.proxy.info())
-            data["status"] = "stopped"
-            return data
         if action == "protocol.upgrade":
             beacon_id = str(args.get("beacon_id", ""))
             self.get_beacon(beacon_id)
@@ -1657,14 +1695,6 @@ class ServerRuntime:
                 created.append(task)
         return {"group_id": group_id, "created": created, "skipped": skipped}
 
-    @staticmethod
-    def _proxy_public(actor: str, data: dict) -> dict:
-        result = dict(data or {})
-        if actor != "human":
-            result["password_set"] = bool(result.get("password"))
-            result["password"] = ""
-        return result
-
     @classmethod
     def _redact_task_for_ai(cls, task: dict) -> dict:
         if not isinstance(task, dict):
@@ -1678,7 +1708,7 @@ class ServerRuntime:
 
     @classmethod
     def _redact_secrets(cls, value, key: str = ""):
-        sensitive = {"source", "content", "content_b64", "code", "token", "key", "key_b64", "password", "data", "download_url", "url"}
+        sensitive = {"source", "content", "content_b64", "code", "token", "key", "key_b64", "secret", "password", "data", "download_url", "url"}
         if key.lower() in sensitive:
             raw = value if isinstance(value, (str, bytes)) else json.dumps(value, ensure_ascii=False, default=str)
             if isinstance(raw, str):

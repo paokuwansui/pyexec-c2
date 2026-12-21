@@ -1,0 +1,161 @@
+{
+  "schema": 1,
+  "summary": "把可执行文件读入内存并执行，不把程序写入目标磁盘。Linux 使用匿名 memfd 执行 ELF；Windows 使用反射式 PE 加载器。",
+  "usage": "lmemexec <本地路径|URL> [--timeout 60] [--argv ...]",
+  "notes": "高风险操作；文件管理页面的“内存执行”会自动生成一次性下载 URL 并调用本插件。",
+  "args": [
+    {
+      "name": "path",
+      "label": "path",
+      "description": "本地可执行文件路径",
+      "hint": "本地可执行文件路径",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "url",
+      "label": "url",
+      "description": "可下载可执行文件的 HTTP/HTTPS 地址",
+      "hint": "可下载可执行文件的 HTTP/HTTPS 地址",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "mode",
+      "label": "mode",
+      "description": "path 或 url",
+      "hint": "path 或 url",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "compression",
+      "label": "compression",
+      "description": "压缩方式：none/zlib/gzip",
+      "hint": "压缩方式：none/zlib/gzip",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "argv",
+      "label": "argv",
+      "description": "传递给程序的命令行参数",
+      "hint": "传递给程序的命令行参数",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "timeout",
+      "label": "timeout",
+      "description": "执行超时秒数，默认 60；0 表示不限制，最大 86400",
+      "hint": "执行超时秒数，默认 60；0 表示不限制，最大 86400",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "max_bytes",
+      "label": "max_bytes",
+      "description": "允许读取或下载的最大字节数",
+      "hint": "允许读取或下载的最大字节数",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "lmemexec /tmp/program --timeout 30",
+    "lmemexec --url http://server/program --argv \"--test\""
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "memexec",
+      "module_label": "内存执行",
+      "label": "内存加载执行 EXE / ELF",
+      "description": "从本地路径读取或从 URL 下载可执行文件到内存，不落盘直接执行。",
+      "order": 10,
+      "command_template": "memexec {source}{timeout}{argv}",
+      "fixed_args": {},
+      "params": [
+        {
+          "name": "source",
+          "task_arg": "source",
+          "label": "文件路径或下载 URL",
+          "hint": "例如 C:/temp/a.exe、/tmp/a.elf 或 http://server/a.exe。",
+          "description": "例如 C:/temp/a.exe、/tmp/a.elf 或 http://server/a.exe。",
+          "type": "text",
+          "required": true,
+          "default": "",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "auto",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        },
+        {
+          "name": "timeout",
+          "task_arg": "timeout",
+          "label": "超时秒数",
+          "hint": "等待目标程序返回的最长时间；0 表示不限制，最大 86400 秒。",
+          "description": "等待目标程序返回的最长时间；0 表示不限制，最大 86400 秒。",
+          "type": "number",
+          "required": false,
+          "default": "60",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "none",
+          "omit_if_empty": true,
+          "prefix": " --timeout ",
+          "suffix": ""
+        },
+        {
+          "name": "argv",
+          "task_arg": "argv",
+          "label": "执行参数（可选）",
+          "hint": "传给可执行文件的参数，空格分隔；含空格用双引号，例如 --config \"C:\\Program Files\\a.json\"。",
+          "description": "传给可执行文件的参数，空格分隔；含空格用双引号，例如 --config \"C:\\Program Files\\a.json\"。",
+          "type": "textarea",
+          "required": false,
+          "default": "",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "auto",
+          "omit_if_empty": true,
+          "prefix": " --argv ",
+          "suffix": ""
+        }
+      ]
+    }
+  ]
+}

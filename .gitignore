@@ -15,7 +15,6 @@ clients/local_data/*
 !clients/local_data/.gitkeep
 
 config/web.json
-config/proxy.json
 config/server.key
 config/server.crt
 config/ca.key
@@ -30,3 +29,4 @@ clients/web/node_modules/
 clients/web/dist/
 
 config/server.json
+config/proxy.json

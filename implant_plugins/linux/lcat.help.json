@@ -1,0 +1,91 @@
+{
+  "schema": 1,
+  "summary": "读取目标文件内容，支持指定偏移、读取长度和文本编码。用于查看配置文件、日志或任意普通文件。",
+  "usage": "lcat <路径> [偏移] [长度]",
+  "notes": "只读操作；大文件建议通过文件下载或分块读取。",
+  "args": [
+    {
+      "name": "path",
+      "label": "path",
+      "description": "要读取的文件路径",
+      "hint": "要读取的文件路径",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "offset",
+      "label": "offset",
+      "description": "起始字节偏移，默认 0",
+      "hint": "起始字节偏移，默认 0",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "length",
+      "label": "length",
+      "description": "读取字节数，默认 1MB",
+      "hint": "读取字节数，默认 1MB",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "encoding",
+      "label": "encoding",
+      "description": "文本解码编码，默认 utf-8",
+      "hint": "文本解码编码，默认 utf-8",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "lcat /etc/hosts",
+    "cat /etc/hosts"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "files",
+      "module_label": "文件",
+      "label": "读取文件",
+      "description": "读取文本文件内容。",
+      "order": 40,
+      "command_template": "cat {path}",
+      "fixed_args": {},
+      "params": [
+        {
+          "name": "path",
+          "task_arg": "path",
+          "label": "文件路径",
+          "hint": "要读取的完整文件路径，例如 /etc/hosts。",
+          "description": "要读取的完整文件路径，例如 /etc/hosts。",
+          "type": "path",
+          "required": true,
+          "default": "",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "auto",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        }
+      ]
+    }
+  ]
+}

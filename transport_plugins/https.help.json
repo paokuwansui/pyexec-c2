@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "summary": "HTTPS 监听器协议插件：在 HTTP 加密帧外层再套 TLS，默认端口 9003，使用 config/server.crt 和 config/server.key。",
+  "usage": "listener.create protocol=https host=0.0.0.0 port=9003 public_host=<可访问地址>",
+  "notes": "需要先生成或放置 TLS 证书与私钥；支持载荷回连。",
+  "args": [],
+  "examples": [
+    "{\"action\":\"listener.create\",\"args\":{\"protocol\":\"https\",\"host\":\"0.0.0.0\",\"port\":9003,\"public_host\":\"10.0.0.5\"}}"
+  ],
+  "quick": []
+}

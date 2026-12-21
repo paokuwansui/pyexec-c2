@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "summary": "删除目标端文件或目录；删除非空目录时需要使用 -r 或 recursive=true。",
+  "usage": "wrm [-r] <路径>",
+  "notes": "高风险写磁盘操作，删除后通常无法恢复。",
+  "args": [
+    {
+      "name": "path",
+      "label": "path",
+      "description": "要删除的文件或目录路径",
+      "hint": "要删除的文件或目录路径",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "recursive",
+      "label": "recursive",
+      "description": "目录非空时是否递归删除",
+      "hint": "目录非空时是否递归删除",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "wrm C:\\Windows\\Temp\\target.txt",
+    "rm -r C:\\Windows\\Temp/olddir"
+  ],
+  "quick": []
+}

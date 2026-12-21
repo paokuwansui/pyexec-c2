@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "summary": "通过多个 TCP 端口的连接结果判断主机是否存活，不依赖 shell ping 或 ICMP。",
+  "usage": "ping <主机> [端口列表]",
+  "notes": "只读探测操作。",
+  "args": [
+    {
+      "name": "host",
+      "label": "host",
+      "description": "目标主机 IP 或域名",
+      "hint": "目标主机 IP 或域名",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "ports",
+      "label": "ports",
+      "description": "逗号分隔端口列表，默认 80,443,22,445,3389",
+      "hint": "逗号分隔端口列表，默认 80,443,22,445,3389",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "timeout",
+      "label": "timeout",
+      "description": "单端口超时秒数，默认 0.8",
+      "hint": "单端口超时秒数，默认 0.8",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "ping 10.0.0.5",
+    "ping 10.0.0.5 22,80,443"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "network",
+      "module_label": "网络",
+      "label": "主机存活",
+      "description": "对目标主机进行连通性探测。",
+      "order": 10,
+      "command_template": "ping {host}",
+      "fixed_args": {},
+      "params": [
+        {
+          "name": "host",
+          "task_arg": "host",
+          "label": "目标主机 / IP",
+          "hint": "例如 192.168.1.1 或 example.com。",
+          "description": "例如 192.168.1.1 或 example.com。",
+          "type": "text",
+          "required": false,
+          "default": "127.0.0.1",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "auto",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        }
+      ]
+    }
+  ]
+}

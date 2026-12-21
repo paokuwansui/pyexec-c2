@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "summary": "上线校验规则插件：服务端直接校验连接来源 IP，不需要载荷发送探针。",
+  "usage": "在 onboard.rules.add 的 plugin 字段中填写 onboard_ip。",
+  "notes": "服务端校验插件，不会下发到载荷端。",
+  "args": [
+    {
+      "name": "allow_pattern",
+      "label": "allow_pattern",
+      "description": "允许的来源 IP 正则",
+      "hint": "允许的来源 IP 正则",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "deny_pattern",
+      "label": "deny_pattern",
+      "description": "拒绝的来源 IP 正则",
+      "hint": "拒绝的来源 IP 正则",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "{\"action\":\"onboard.rules.add\",\"args\":{\"name\":\"内网来源\",\"plugin\":\"onboard_ip\",\"allow_pattern\":\"^192\\\\.168\\\\.\",\"enabled\":true}}"
+  ],
+  "quick": []
+}

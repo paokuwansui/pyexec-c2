@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "summary": "递归创建目标目录，目录已存在时可选择忽略。",
+  "usage": "wmkdir <目录>",
+  "notes": "写磁盘操作；父目录不存在时会自动创建。",
+  "args": [
+    {
+      "name": "path",
+      "label": "path",
+      "description": "要创建的目录路径",
+      "hint": "要创建的目录路径",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "exist_ok",
+      "label": "exist_ok",
+      "description": "目录已存在时是否允许成功",
+      "hint": "目录已存在时是否允许成功",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "wmkdir C:\\Windows\\Temp/newdir",
+    "mkdir C:\\Windows\\Temp/newdir"
+  ],
+  "quick": []
+}

@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import os
 import struct
 from hashlib import sha256
@@ -7,11 +5,11 @@ from hashlib import sha256
 _MASK = 0xFFFFFFFF
 
 
-def _rotl32(v: int, c: int) -> int:
+def _rotl32(v, c):
     return ((v << c) & _MASK) | (v >> (32 - c))
 
 
-def _quarter_round(state: list[int], a: int, b: int, c: int, d: int) -> None:
+def _quarter_round(state, a, b, c, d):
     state[a] = (state[a] + state[b]) & _MASK
     state[d] ^= state[a]
     state[d] = _rotl32(state[d], 16)
@@ -26,7 +24,7 @@ def _quarter_round(state: list[int], a: int, b: int, c: int, d: int) -> None:
     state[b] = _rotl32(state[b], 7)
 
 
-def _chacha20_block(key: bytes, counter: int, nonce: bytes) -> bytes:
+def _chacha20_block(key, counter, nonce):
     if len(key) != 32 or len(nonce) != 12:
         raise ValueError("ChaCha20 requires a 32-byte key and 12-byte nonce")
     constants = b"expand 32-byte k"
@@ -48,7 +46,7 @@ def _chacha20_block(key: bytes, counter: int, nonce: bytes) -> bytes:
     return struct.pack("<16I", *out)
 
 
-def chacha20_xor(data: bytes, key: bytes, nonce: bytes, counter: int = 1) -> bytes:
+def chacha20_xor(data, key, nonce, counter=1):
     result = bytearray(len(data))
     for offset in range(0, len(data), 64):
         block = _chacha20_block(key, counter + offset // 64, nonce)
@@ -58,7 +56,7 @@ def chacha20_xor(data: bytes, key: bytes, nonce: bytes, counter: int = 1) -> byt
     return bytes(result)
 
 
-def _poly1305_mac(message: bytes, key: bytes) -> bytes:
+def _poly1305_mac(message, key):
     if len(key) != 32:
         raise ValueError("Poly1305 requires a 32-byte key")
     r = int.from_bytes(key[:16], "little") & 0x0FFFFFFC0FFFFFFC0FFFFFFC0FFFFFFF
@@ -73,17 +71,17 @@ def _poly1305_mac(message: bytes, key: bytes) -> bytes:
     return acc.to_bytes(16, "little")
 
 
-def _pad16(data: bytes) -> bytes:
+def _pad16(data):
     return b"\x00" * ((16 - len(data) % 16) % 16)
 
 
-def derive_key(secret: bytes | str, salt: bytes = b"session") -> bytes:
+def derive_key(secret, salt=b"session"):
     if isinstance(secret, str):
         secret = secret.encode("utf-8")
     return sha256(salt + b":" + secret).digest()
 
 
-def seal(key: bytes, plaintext: bytes, aad: bytes = b"") -> bytes:
+def seal(key, plaintext, aad=b""):
     """Return nonce || ciphertext || tag."""
     if len(key) != 32:
         raise ValueError("key must be 32 bytes")
@@ -96,7 +94,7 @@ def seal(key: bytes, plaintext: bytes, aad: bytes = b"") -> bytes:
     return nonce + ciphertext + tag
 
 
-def open_seal(key: bytes, sealed: bytes, aad: bytes = b"") -> bytes:
+def open_seal(key, sealed, aad=b""):
     if len(key) != 32:
         raise ValueError("key must be 32 bytes")
     if len(sealed) < 28:
@@ -111,7 +109,7 @@ def open_seal(key: bytes, sealed: bytes, aad: bytes = b"") -> bytes:
     return chacha20_xor(ciphertext, key, nonce, 1)
 
 
-def hmac_compare(a: bytes, b: bytes) -> bool:
+def hmac_compare(a, b):
     if len(a) != len(b):
         return False
     diff = 0

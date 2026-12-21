@@ -10,7 +10,15 @@ def run(runtime, args):
     if not command:
         return {"error": "command is required"}
     timeout = args.get("timeout")
-    proc = subprocess.Popen(["/bin/bash", "-lc", command], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    if timeout in (None, ""):
+        timeout = None
+    else:
+        timeout = float(timeout)
+        if timeout < 0:
+            return {"error": "timeout must be >= 0"}
+        if timeout == 0:
+            timeout = None
+    proc = subprocess.Popen(["/bin/bash", "-lc", command], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, start_new_session=True)
     runtime.track_process(proc)
     timed_out = False
     try:

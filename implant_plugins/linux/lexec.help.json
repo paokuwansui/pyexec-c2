@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "summary": "在目标端执行系统命令。Linux 使用 /bin/bash -lc；Windows 优先在进程内处理常见内建命令，其他程序按 Windows 命令行规则解析后直接 CreateProcess，也可显式指定 cmd 或 powershell。",
+  "usage": "lexec <命令>",
+  "notes": "高风险操作，会产生目标端命令执行结果；Windows 的 shell 参数只在该平台生效，direct 模式不经过 cmd/PowerShell。",
+  "args": [
+    {
+      "name": "command",
+      "label": "command",
+      "description": "要执行的完整命令",
+      "hint": "要执行的完整命令",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "timeout",
+      "label": "timeout",
+      "description": "执行超时秒数",
+      "hint": "执行超时秒数",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "shell",
+      "label": "shell",
+      "description": "Windows 执行方式：direct（默认）、cmd 或 powershell；也可在命令前写 --shell cmd|powershell",
+      "hint": "Windows 执行方式：direct（默认）、cmd 或 powershell；也可在命令前写 --shell cmd|powershell",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "lexec id",
+    "exec whoami"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "tools",
+      "module_label": "工具",
+      "label": "Bash 命令",
+      "description": "在目标主机执行一条系统命令。",
+      "order": 10,
+      "command_template": "exec {command}",
+      "fixed_args": {},
+      "params": [
+        {
+          "name": "command",
+          "task_arg": "command",
+          "label": "Shell 命令",
+          "hint": "原样传递给目标系统 shell，例如 id 或 whoami。",
+          "description": "原样传递给目标系统 shell，例如 id 或 whoami。",
+          "type": "text",
+          "required": false,
+          "default": "id",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "auto",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        }
+      ]
+    }
+  ]
+}

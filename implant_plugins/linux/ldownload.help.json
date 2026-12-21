@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "summary": "把目标端指定文件上传到服务端文件管理，按随机 61325 传输路径和 Ticket 校验。",
+  "usage": "download <目标路径>",
+  "notes": "终端中优先使用 download <路径>，它会自动创建上传 Ticket 并调度本插件；文件会出现在“文件管理”页面。",
+  "args": [
+    {
+      "name": "path",
+      "label": "path",
+      "description": "目标端要收集的文件路径",
+      "hint": "目标端要收集的文件路径",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "url",
+      "label": "url",
+      "description": "服务端上传 Ticket URL，由 file.collect 自动填写",
+      "hint": "服务端上传 Ticket URL，由 file.collect 自动填写",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "max_bytes",
+      "label": "max_bytes",
+      "description": "允许上传的最大字节数",
+      "hint": "允许上传的最大字节数",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "download /etc/hosts"
+  ],
+  "quick": []
+}

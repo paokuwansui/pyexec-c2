@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "summary": "查看目标系统内存使用情况，包括总内存、可用内存和占用比例。",
+  "usage": "lfree",
+  "notes": "只读操作。",
+  "args": [],
+  "examples": [
+    "lfree",
+    "free"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "tools",
+      "module_label": "工具",
+      "label": "内存信息",
+      "description": "查看系统内存使用情况。",
+      "order": 30,
+      "command_template": "free",
+      "fixed_args": {},
+      "params": []
+    }
+  ]
+}

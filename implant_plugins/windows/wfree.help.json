@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "summary": "通过 Windows GlobalMemoryStatusEx 获取物理内存总量、可用内存和内存占用百分比。",
+  "usage": "wfree",
+  "notes": "只读操作。",
+  "args": [],
+  "examples": [
+    "free",
+    "wfree"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "tools",
+      "module_label": "工具",
+      "label": "内存信息",
+      "description": "查看系统内存使用情况。",
+      "order": 30,
+      "command_template": "free",
+      "fixed_args": {},
+      "params": []
+    }
+  ]
+}

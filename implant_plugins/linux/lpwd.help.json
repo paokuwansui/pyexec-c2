@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "summary": "显示 Beacon 当前工作目录。",
+  "usage": "lpwd",
+  "notes": "只读操作。",
+  "args": [],
+  "examples": [
+    "lpwd",
+    "pwd"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "system",
+      "module_label": "系统",
+      "label": "当前目录",
+      "description": "显示 Beacon 当前工作目录。",
+      "order": 40,
+      "command_template": "pwd",
+      "fixed_args": {},
+      "params": []
+    }
+  ]
+}

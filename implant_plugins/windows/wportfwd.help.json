@@ -1,0 +1,180 @@
+{
+  "schema": 1,
+  "summary": "在目标端监听 TCP 端口，把连接转发到指定目标地址或 URL 端口，常驻在 Beacon 进程中运行。",
+  "usage": "wportfwd <监听端口> <目标host:端口|URL:端口>",
+  "notes": "支持通过 wportfwd list 查看转发状态、wportfwd stop <id> 停止；审计风险等级为 R3。",
+  "args": [
+    {
+      "name": "op",
+      "label": "op",
+      "description": "操作：start/list/status/stop，默认 start",
+      "hint": "操作：start/list/status/stop，默认 start",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "port",
+      "label": "port",
+      "description": "目标端监听端口",
+      "hint": "目标端监听端口",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "listen_host",
+      "label": "listen_host",
+      "description": "监听地址，默认 0.0.0.0",
+      "hint": "监听地址，默认 0.0.0.0",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "target",
+      "label": "target",
+      "description": "转发目标，支持 host:port 或 http/https URL:port",
+      "hint": "转发目标，支持 host:port 或 http/https URL:port",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "forward_id",
+      "label": "forward_id",
+      "description": "转发 ID，用于 list/stop 指定实例",
+      "hint": "转发 ID，用于 list/stop 指定实例",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "max_connections",
+      "label": "max_connections",
+      "description": "最大并发连接数，默认 256",
+      "hint": "最大并发连接数，默认 256",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "wportfwd 8888 10.0.0.5:80",
+    "portfwd 8888 http://example.com:8080",
+    "wportfwd list",
+    "wportfwd stop <forward_id>"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "portfwd",
+      "module_label": "端口转发",
+      "label": "启动 TCP 端口转发",
+      "description": "载荷监听本地端口，将所有 TCP 流量转发到指定目标。",
+      "order": 10,
+      "command_template": "portfwd {port} {target}",
+      "fixed_args": {
+        "op": "start"
+      },
+      "params": [
+        {
+          "name": "port",
+          "task_arg": "port",
+          "label": "监听端口",
+          "hint": "载荷端监听的 TCP 端口。",
+          "description": "载荷端监听的 TCP 端口。",
+          "type": "number",
+          "required": false,
+          "default": "8888",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "none",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        },
+        {
+          "name": "target",
+          "task_arg": "target",
+          "label": "目标 IP/域名:端口",
+          "hint": "例如 10.0.0.5:80、example.com:8080 或 http://example.com:8080。",
+          "description": "例如 10.0.0.5:80、example.com:8080 或 http://example.com:8080。",
+          "type": "text",
+          "required": false,
+          "default": "127.0.0.1:80",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "auto",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        }
+      ]
+    },
+    {
+      "enabled": true,
+      "module": "portfwd",
+      "module_label": "端口转发",
+      "label": "查看端口转发",
+      "description": "列出当前载荷上运行的端口转发和流量统计。",
+      "order": 20,
+      "command_template": "portfwd list",
+      "fixed_args": {
+        "op": "list"
+      },
+      "params": []
+    },
+    {
+      "enabled": true,
+      "module": "portfwd",
+      "module_label": "端口转发",
+      "label": "停止端口转发",
+      "description": "按 forward_id 停止端口转发。",
+      "order": 30,
+      "command_template": "portfwd stop {forward_id}",
+      "fixed_args": {
+        "op": "stop"
+      },
+      "params": [
+        {
+          "name": "forward_id",
+          "task_arg": "forward_id",
+          "label": "转发 ID",
+          "hint": "例如 pf_xxxxxxxxxxxx。",
+          "description": "例如 pf_xxxxxxxxxxxx。",
+          "type": "text",
+          "required": true,
+          "default": "",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "auto",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        }
+      ]
+    }
+  ]
+}

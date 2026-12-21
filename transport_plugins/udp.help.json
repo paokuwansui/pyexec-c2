@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "summary": "UDP 监听器协议插件：请求/响应式加密传输，支持应用层分片、重组和重试，默认端口 9000。",
+  "usage": "listener.create protocol=udp host=0.0.0.0 port=9000 public_host=<可访问地址>",
+  "notes": "支持载荷回连；单数据报大小受限，大结果会自动分片。",
+  "args": [],
+  "examples": [
+    "{\"action\":\"listener.create\",\"args\":{\"protocol\":\"udp\",\"host\":\"0.0.0.0\",\"port\":9000,\"public_host\":\"10.0.0.5\"}}"
+  ],
+  "quick": []
+}

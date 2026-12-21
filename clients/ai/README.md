@@ -188,9 +188,10 @@ python3 client_ai.py --wait-task task_xxx --timeout 60
 Behavior:
 
 - Linux: ELF is decompressed in memory and executed from `os.memfd_create()` / `/proc/self/fd/<fd>` via `lmemexec`.
-- Windows: PE is loaded reflectively inside the current Beacon process via `wmemexec`.
+- Windows: PE is loaded reflectively inside the current Beacon process via `wmemexec`. It does not create a child process; custom `argv` is forwarded to the PE; PE `stdout` is captured; when the PE exits, only the PE thread exits and the Beacon process stays alive.
 - The server creates an ephemeral compressed delivery artifact and one-time ticket; they are cleaned up automatically.
-- Result data includes `memory_only`, `loader`, `exit_code`, and `sha256`.
+- Result data includes `memory_only`, `loader`, `exit_code`, `sha256`, `output`, and `timed_out`.
+- `argv` may be a string or a string array; `argv0` overrides the program name; `timeout=0` means no execution timeout.
 
 Direct target command form:
 
@@ -201,6 +202,169 @@ python3 client_ai.py --action task.create --args '{
   "args":{"path":"/tmp/program","timeout":60}
 }'
 ```
+
+## SOCKS5 reverse proxy
+
+The proxy subsystem has two independent listeners and a Beacon-side reverse tunnel:
+
+1. **SOCKS5 client listener** (default `0.0.0.0:1080`, advertised as `socks5://HOST:PORT`).
+2. **Beacon reverse-tunnel listener** (default `0.0.0.0:1081`, advertised as `tcp://HOST:PORT` or `tls://HOST:PORT` when `tunnel.tls_enabled=true`).
+
+Traffic path: SOCKS5 client -> server SOCKS5 port -> server tunnel port -> Beacon `socks` long task -> target host/port.
+
+The Beacon side is implemented by the `socks` long-running implant plugin (`lsocks` on Linux, `wsocks` on Windows). It maintains a multiplexed PXS1 tunnel pool with HMAC session auth, heartbeats, flow control, and no on-disk state. Starting the proxy listener does not automatically create tunnels for every Beacon; start a tunnel for each Beacon that should be routable.
+
+### Inspect state first
+
+```bash
+python3 client_ai.py --action proxy.get
+python3 client_ai.py --action proxy.beacon.list
+python3 client_ai.py --action proxy.beacon.status --args '{"beacon_id":"beacon_xxx"}'
+python3 client_ai.py --action proxy.connection.list
+python3 client_ai.py --action proxy.logs --args '{"limit":200}'
+python3 client_ai.py --action proxy.logs.clear
+```
+
+Important `proxy.get` fields:
+
+- `running`, `enabled`, `started_at`
+- `socks`: listener config plus `public_url`, `username`, `password`, `password_set`, `max_connections`, `allowlist`
+- `tunnel`: listener config plus `public_url`, `pool_size_per_beacon`, `max_streams_per_tunnel`, `tls_enabled`, `allowlist`
+- `routing`: `mode` (`auto` or `fixed`) and `default_beacon_id`
+- `limits`: stream/connection windows and `connect_timeout_seconds`
+- `metrics`: `active_connections`, `active_tunnels`, `connected_beacons`, totals and byte counters
+- `beacons`: per-Beacon online/connected/tunnels/active_connections/task status; Beacons marked `stashed=true` are excluded by default. Pass `include_stashed=true` to `proxy.get` / `proxy.beacon.list` only when they must be inspected explicitly.
+- `connections`: active streams with `id` (`pxs_...`), `client`, `target`, `beacon_id`, `bytes_up`, `bytes_down`, `duration_seconds`
+- `events`: recent proxy events (also available through `proxy.logs`)
+
+`proxy.get` intentionally returns the full SOCKS password for both Human and AI callers as configured by the operator. Use it only when needed and do not write it to logs or unrelated reports.
+
+### Start or reconfigure
+
+```bash
+# Start with the current saved configuration
+python3 client_ai.py --action proxy.start
+
+# Update configuration and apply immediately
+python3 client_ai.py --action proxy.config.set --args '{
+  "apply": true,
+  "config": {
+    "enabled": true,
+    "socks": {
+      "host": "0.0.0.0",
+      "port": 1080,
+      "public_host": "",
+      "allowlist": ["*"],
+      "auth_required": true,
+      "username": "socks",
+      "password": "PASSWORD",
+      "max_connections": 256,
+      "idle_timeout_seconds": 0
+    },
+    "tunnel": {
+      "host": "0.0.0.0",
+      "port": 1081,
+      "public_host": "",
+      "tls_enabled": false,
+      "allowlist": ["*"],
+      "pool_size_per_beacon": 2,
+      "max_tunnels_per_beacon": 8,
+      "max_streams_per_tunnel": 512,
+      "heartbeat_seconds": 10,
+      "handshake_timeout_seconds": 5,
+      "idle_timeout_seconds": 60
+    },
+    "routing": {"mode": "auto", "default_beacon_id": ""},
+    "limits": {
+      "stream_window_bytes": 262144,
+      "connection_window_bytes": 8388608,
+      "connect_timeout_seconds": 10
+    }
+  }
+}'
+
+# Rotate password; omit password to generate a random one
+python3 client_ai.py --action proxy.password.reset
+```
+
+Configuration notes:
+
+- `proxy.config.set` deep-merges partial objects; `apply=true` restarts the listeners if already running and starts them only when `enabled=true`.
+- SOCKS port and tunnel port must differ and must not conflict with the control listener or the data-plane listener.
+- An empty allowlist or `[]` normalizes to `["*"]`; otherwise entries must be valid IP/CIDR values.
+- `fixed` routing requires `default_beacon_id`.
+- `proxy.stop` closes all connections and tunnels, cancels all tunnel tasks, and persists `enabled=false`.
+- The Proxy Manager "Beacon Routing" table provides a per-row Start Tunnel button, which calls `proxy.beacon.start` directly. Beacons hidden via `beacon.stash` are not read into the proxy list by default.
+
+### Start a Beacon reverse tunnel
+
+```bash
+python3 client_ai.py --action beacon.list
+python3 client_ai.py --action proxy.beacon.start --args '{"beacon_id":"beacon_xxx"}'
+python3 client_ai.py --action proxy.beacon.status --args '{"beacon_id":"beacon_xxx"}'
+```
+
+- `proxy.beacon.start` creates a `plugin="socks"` long-running task with server-generated `session_id`, `secret`, `tunnel_host`, `tunnel_port`, and `pool_size`. Do not hand-build `socks` plugin args.
+- If a valid session already exists, the call returns `reused: true`.
+- The tunnel task is intentionally long-running; it will not reach `succeeded` while the tunnel is healthy. Poll `proxy.get` or `proxy.beacon.status` until `tunnels >= 1` and `connected=true`.
+- Stop only one Beacon tunnel with `proxy.beacon.stop`; other Beacons are unaffected.
+
+### Routing
+
+- `auto` (default): selects the connected Beacon with the fewest active streams.
+- `fixed`: always use the configured default Beacon:
+
+```bash
+python3 client_ai.py --action proxy.beacon.select --args '{"mode":"fixed","beacon_id":"beacon_xxx"}'
+python3 client_ai.py --action proxy.beacon.select --args '{"mode":"auto"}'
+```
+
+- Per-connection override: when SOCKS authentication is enabled, set the SOCKS username to `socks:<BeaconID>` (or `<username>:<BeaconID>` if `socks.username` was changed) and keep the normal password. When `auth_required=false`, there is no username handshake, so this per-connection hint is unavailable.
+- Active TCP connections are not migrated when routing changes; disconnect and reconnect the client.
+
+### Connect through the proxy
+
+Use `socks.public_url`, `username`, and `password` from `proxy.get`. Do not hardcode ports or credentials.
+
+```bash
+# Standard authenticated connection
+curl --socks5-hostname SERVER_IP:1080 --proxy-user 'socks:PASSWORD' http://TARGET/
+```
+
+Curl treats `:` as the username/password separator, so it may not work with the `socks:<BeaconID>` username. Use a client that can send a raw SOCKS5 username containing a colon, or use fixed routing instead.
+
+The proxy supports IPv4, IPv6, and domain targets. Domain names are resolved by the Beacon. A client can only connect when the selected Beacon has at least one connected tunnel.
+
+### Close connections and stop
+
+```bash
+# Close one connection
+python3 client_ai.py --action proxy.connection.close --args '{"connection_id":"pxs_xxxxxxxx"}'
+
+# Close all connections for one Beacon
+python3 client_ai.py --action proxy.connection.close_all --args '{"beacon_id":"beacon_xxx"}'
+
+# Stop one Beacon tunnel (cancels its socks long task)
+python3 client_ai.py --action proxy.beacon.stop --args '{"beacon_id":"beacon_xxx"}'
+
+# Stop the whole proxy service (disconnects everything)
+python3 client_ai.py --action proxy.stop
+```
+
+### Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| `proxy.beacon.start` says proxy is not running | Call `proxy.get`; if `running=false`, call `proxy.start` first |
+| `proxy.beacon.start` says Beacon is offline | Check `beacon.list` and only use `status=online` Beacons |
+| Tunnel started but `tunnels=0` | Check `tunnel.allowlist`, network reachability from Beacon to `tunnel.public_url`, TLS CA/server certs, and the `socks` task error in `task.show` |
+| SOCKS authentication fails (`proxy.socks_auth_failed`) | Verify `socks.username` / `socks.password`; Beacon-specific username format is `<username>:<BeaconID>` |
+| SOCKS route fails (`proxy.socks_route_failed`) | Ensure the target Beacon has connected tunnels; in fixed mode verify `default_beacon_id`; in per-connection mode verify the Beacon ID |
+| Target connect fails or times out | Check `limits.connect_timeout_seconds`, target reachability, and DNS from the Beacon |
+| Connection rejected (`proxy.socks_rejected`) | Check `socks.allowlist` and `socks.max_connections` |
+| Stream limit reached | Check `tunnel.max_streams_per_tunnel` and `tunnel.max_tunnels_per_beacon` |
+
+Use `proxy.logs` or `proxy.get.events` for event names such as `proxy.tunnel_connected`, `proxy.tunnel_rejected`, `proxy.socks_auth_failed`, `proxy.socks_route_failed`, and `proxy.socks_open_failed`. `proxy.logs.clear` clears only the in-memory event list; it does not affect tunnels, active connections, config, or metrics. Write actions (`proxy.start`, `proxy.stop`, `proxy.config.set`, `proxy.password.reset`, `proxy.beacon.start/stop/select`, `proxy.connection.close/close_all`, `proxy.logs.clear`) remain subject to approval policy.
 
 ## Port forwarding
 
@@ -252,3 +416,5 @@ The local Web client (default port 61323) provides notebooks, flowchart/topology
 - Use read-only actions first when uncertain.
 - Poll `task.show` until a terminal state; never report `queued` as executed.
 - `data_plane.access_logs.clear`, `file.artifact.delete`, and `beacon.clear_all` are irreversible; require explicit user authorization.
+- `proxy.stop`, `proxy.config.set`, `proxy.password.reset`, `proxy.connection.close_all`, and `proxy.beacon.stop` affect live connections, tunnels, or service availability; confirm the user's intent and scope first.
+- Do not expose the SOCKS password returned by `proxy.get` in persistent logs or unrelated reports.

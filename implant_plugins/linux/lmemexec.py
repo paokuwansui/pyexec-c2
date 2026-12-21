@@ -2,6 +2,7 @@ import gzip
 import hashlib
 import io
 import os
+import platform
 import shlex
 import signal
 import subprocess
@@ -88,6 +89,62 @@ def _extra_args(args):
     return [str(raw)]
 
 
+def _load_ctypes():
+    try:
+        import ctypes
+        if not hasattr(ctypes, "CDLL"):
+            return None
+        return ctypes
+    except Exception:
+        return None
+
+
+def _memfd_create(name, flags=0):
+    creator = getattr(os, "memfd_create", None)
+    if creator is not None:
+        return creator(name, flags)
+    ctypes = _load_ctypes()
+    if ctypes is not None:
+        try:
+            libc = ctypes.CDLL(None, use_errno=True)
+            symbol = getattr(libc, "memfd_create", None)
+            if symbol is not None:
+                symbol.argtypes = [ctypes.c_char_p, ctypes.c_uint]
+                symbol.restype = ctypes.c_int
+                fd = int(symbol(name.encode("utf-8"), int(flags)))
+                if fd >= 0:
+                    return fd
+                err = ctypes.get_errno()
+                raise OSError(err, os.strerror(err))
+        except OSError:
+            raise
+        except Exception:
+            pass
+    machine = platform.machine().lower()
+    syscall_numbers = {
+        "x86_64": 319,
+        "amd64": 319,
+        "aarch64": 279,
+        "arm64": 279,
+        "i386": 356,
+        "i686": 356,
+        "armv7l": 385,
+        "armv6l": 385,
+    }
+    number = syscall_numbers.get(machine)
+    if number is None:
+        raise OSError("memfd_create is unavailable on this Python/platform")
+    if ctypes is None:
+        raise OSError("memfd_create requires os.memfd_create or ctypes.CDLL")
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    fd = int(libc.syscall(ctypes.c_long(number), ctypes.c_char_p(name.encode("utf-8")), ctypes.c_uint(int(flags))))
+    if fd < 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+    return fd
+
+
 def run(runtime, args):
     try:
         mode, source, data = _source(args)
@@ -100,15 +157,19 @@ def run(runtime, args):
         return {"ok": False, "error": str(exc)}
     if len(data) < 64 or data[:4] != b"\x7fELF":
         return {"ok": False, "error": "payload is not an ELF executable", "mode": mode, "source": source}
+    raw_timeout = args.get("timeout", 60)
     try:
-        timeout = max(0.5, min(float(args.get("timeout", 60)), 3600))
+        timeout_value = 0.0 if raw_timeout in (None, "") else float(raw_timeout)
     except (TypeError, ValueError):
         return {"ok": False, "error": "timeout must be a number"}
+    if timeout_value < 0:
+        return {"ok": False, "error": "timeout must be >= 0"}
+    timeout = None if timeout_value == 0 else max(0.5, min(timeout_value, 86400.0))
     extra = _extra_args(args)
     argv0 = str(args.get("argv0") or (os.path.basename(source) if mode == "path" else os.path.basename(urllib.parse.urlsplit(source).path) or "memexec"))
     fd = None
     try:
-        fd = os.memfd_create("memexec", 0)
+        fd = _memfd_create("memexec", 0)
         view = memoryview(data)
         while view:
             written = os.write(fd, view)
@@ -159,7 +220,7 @@ def run(runtime, args):
     text = output.decode("utf-8", errors="replace") if output else ""
     if text:
         runtime.emit(text.rstrip("\n"))
-    if timed_out:
+    if timed_out and timeout is not None:
         runtime.emit(f"memory execution timed out after {timeout}s")
     result = {
         "ok": not timed_out and exit_code == 0,

@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "summary": "通过 Windows GetExtendedTcpTable 列出当前 IPv4 TCP 连接、监听地址、远端地址、数值状态和所属 PID。",
+  "usage": "wnetstat",
+  "notes": "只读操作；当前仅覆盖 IPv4 TCP，state 为 Windows MIB_TCP_STATE 数值。",
+  "args": [],
+  "examples": [
+    "netstat",
+    "wnetstat"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "system",
+      "module_label": "系统",
+      "label": "网络连接",
+      "description": "列出当前网络连接和监听端口。",
+      "order": 30,
+      "command_template": "netstat",
+      "fixed_args": {},
+      "params": []
+    }
+  ]
+}

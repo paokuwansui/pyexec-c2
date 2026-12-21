@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "summary": "显示 Windows 当前登录用户名、USERNAME 环境变量和 USERDOMAIN 域信息。",
+  "usage": "wwhoami",
+  "notes": "只读操作。",
+  "args": [],
+  "examples": [
+    "whoami",
+    "wwhoami"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "system",
+      "module_label": "系统",
+      "label": "当前用户",
+      "description": "显示 Beacon 运行用户。",
+      "order": 50,
+      "command_template": "whoami",
+      "fixed_args": {},
+      "params": []
+    }
+  ]
+}

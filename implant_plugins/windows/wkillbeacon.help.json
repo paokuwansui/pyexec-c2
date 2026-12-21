@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "summary": "在任务结果返回服务端后终止当前 Beacon 进程，使该 Beacon 下线。",
+  "usage": "wkillbeacon",
+  "notes": "高风险操作；执行后当前 Beacon 会退出，需要重新投递载荷才能恢复。",
+  "args": [],
+  "examples": [
+    "wkillbeacon",
+    "killbeacon"
+  ],
+  "quick": []
+}

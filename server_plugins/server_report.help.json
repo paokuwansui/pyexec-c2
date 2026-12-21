@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "summary": "服务端报告插件：汇总当前服务端工作目录、审批模式、Beacon 数、监听器数、任务数、插件数和平台信息。",
+  "usage": "server.report [--mode summary|json]",
+  "notes": "纯服务端插件，不访问目标 Beacon。",
+  "args": [
+    {
+      "name": "mode",
+      "label": "mode",
+      "description": "summary 或 json，默认 summary",
+      "hint": "summary 或 json，默认 summary",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "{\"action\":\"server.report\",\"args\":{\"mode\":\"summary\"}}"
+  ],
+  "quick": []
+}

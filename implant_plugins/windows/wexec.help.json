@@ -1,0 +1,111 @@
+{
+  "schema": 1,
+  "summary": "在 Windows 目标端执行命令。默认在进程内处理常见内建命令，其他程序按 Windows 命令行规则拆分后直接 CreateProcess；可使用 shell 参数或 --shell cmd|powershell 指定通过 cmd 或 PowerShell 执行。",
+  "usage": "wexec [--shell direct|cmd|powershell] [--timeout 秒] <命令>",
+  "notes": "高风险操作；默认不经过 cmd/PowerShell。支持正反斜杠路径、%ENV%、$env:ENV 和带空格引号路径；管道/重定向等 shell 语法需要 --shell cmd 或 --shell powershell。",
+  "args": [
+    {
+      "name": "command",
+      "label": "command",
+      "description": "要执行的完整命令",
+      "hint": "要执行的完整命令",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "timeout",
+      "label": "timeout",
+      "description": "执行超时秒数",
+      "hint": "执行超时秒数",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "shell",
+      "label": "shell",
+      "description": "执行方式：direct（默认）、cmd、powershell；兼容 --shell=cmd|powershell",
+      "hint": "执行方式：direct（默认）、cmd、powershell；兼容 --shell=cmd|powershell",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "wexec whoami",
+    "wexec C:\\Windows\\System32\\ipconfig.exe /all",
+    "wexec --shell cmd dir C:\\",
+    "wexec --shell powershell Get-ChildItem C:\\"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "tools",
+      "module_label": "工具",
+      "label": "直接执行命令（Windows）",
+      "description": "Windows 默认直接 CreateProcess；可选 direct、cmd 或 powershell。",
+      "order": 10,
+      "command_template": "exec --shell {shell} {command}",
+      "fixed_args": {},
+      "params": [
+        {
+          "name": "shell",
+          "task_arg": "shell",
+          "label": "执行方式",
+          "hint": "direct（默认，直接 CreateProcess）、cmd 或 powershell",
+          "description": "direct（默认，直接 CreateProcess）、cmd 或 powershell",
+          "type": "select",
+          "required": false,
+          "default": "direct",
+          "placeholder": "",
+          "options": [
+            {
+              "value": "direct",
+              "label": "direct（直接 CreateProcess/进程内）"
+            },
+            {
+              "value": "cmd",
+              "label": "cmd.exe"
+            },
+            {
+              "value": "powershell",
+              "label": "PowerShell"
+            }
+          ],
+          "default_from": "",
+          "quote": "none",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        },
+        {
+          "name": "command",
+          "task_arg": "command",
+          "label": "命令或程序路径",
+          "hint": "例如 whoami、dir C:\\ 或带引号的程序完整路径。",
+          "description": "例如 whoami、dir C:\\ 或带引号的程序完整路径。",
+          "type": "text",
+          "required": false,
+          "default": "whoami",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "windows",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        }
+      ]
+    }
+  ]
+}

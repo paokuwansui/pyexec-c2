@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "summary": "上线校验规则插件：载荷返回当前目录 cwd、argv0 和可执行文件路径，服务端按正则校验运行路径。",
+  "usage": "在 onboard.rules.add 的 plugin 字段中填写 onboard_path。",
+  "notes": "服务端校验插件，不会作为任务下发到 Beacon。",
+  "args": [
+    {
+      "name": "allow_pattern",
+      "label": "allow_pattern",
+      "description": "允许的运行路径正则",
+      "hint": "允许的运行路径正则",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "deny_pattern",
+      "label": "deny_pattern",
+      "description": "拒绝的运行路径正则",
+      "hint": "拒绝的运行路径正则",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "{\"action\":\"onboard.rules.add\",\"args\":{\"name\":\"路径白名单\",\"plugin\":\"onboard_path\",\"allow_pattern\":\"^/opt/\",\"enabled\":true}}"
+  ],
+  "quick": []
+}
