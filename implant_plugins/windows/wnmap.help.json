@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "summary": "使用 Python 并发 TCP connect 扫描指定主机的端口范围，返回开放端口。",
-  "usage": "nmap <主机> [端口范围/列表] [超时秒]",
-  "notes": "只读探测；不依赖外部 nmap 程序。",
+  "summary": "使用 Python 并发 TCP connect 扫描一个或多个主机/IP 范围的端口；支持 1,2,3、1,2-4、2-4、1-65535，端口留空时自动扫描内置常见端口。",
+  "usage": "nmap <主机/IP/范围> [端口列表/范围] [超时秒] [并发数]",
+  "notes": "只读探测；不依赖外部 nmap 程序。端口支持逗号列表、范围及混合写法（1,2,3 / 1,2-4 / 2-4 / 1-65535），不再有 4096 端口上限。IP 支持逗号列表、最后一段范围（如 192.168.1.100-200）、完整区间（如 192.168.1.10-192.168.1.20）以及简写（如 192.168.100-200 表示 192.168.100.1-200）。端口留空时扫描 59 个常见端口。",
   "args": [
     {
       "name": "host",
       "label": "host",
-      "description": "目标主机 IP 或域名",
-      "hint": "目标主机 IP 或域名",
+      "description": "目标主机、IP、逗号列表或 IP 范围，例如 example.com、192.168.1.0,192.168.1.1、192.168.1.100-200",
+      "hint": "目标主机、IP、逗号列表或 IP 范围，例如 example.com、192.168.1.0,192.168.1.1、192.168.1.100-200",
       "type": "text",
       "required": true,
       "default": "",
@@ -19,8 +19,8 @@
     {
       "name": "ports",
       "label": "ports",
-      "description": "端口范围或逗号列表，例如 1-1024 或 80,443",
-      "hint": "端口范围或逗号列表，例如 1-1024 或 80,443",
+      "description": "端口列表或范围，支持 1,2,3、1,2-4、2-4、1-65535；留空扫描常见端口",
+      "hint": "端口列表或范围，支持 1,2,3、1,2-4、2-4、1-65535；留空扫描常见端口",
       "type": "text",
       "required": false,
       "default": "",
@@ -43,8 +43,8 @@
     {
       "name": "workers",
       "label": "workers",
-      "description": "并发线程数，默认 100",
-      "hint": "并发线程数，默认 100",
+      "description": "并发线程数，默认 100，最大 500",
+      "hint": "并发线程数，默认 100，最大 500",
       "type": "text",
       "required": false,
       "default": "",
@@ -54,8 +54,13 @@
     }
   ],
   "examples": [
-    "nmap 10.0.0.5 1-1024",
-    "nmap 10.0.0.5 22,80,443 0.8"
+    "nmap 192.168.1.0,192.168.1.1 1-65535",
+    "nmap 192.168.1.100-200 22,80,443,445,3389",
+    "nmap 10.0.0.5 1,2,3 0.8 200",
+    "nmap 10.0.0.5 1,2-4",
+    "nmap 10.0.0.5 2-4",
+    "nmap 10.0.0.5",
+    "nmap 192.168.100-200 80,443"
   ],
   "quick": [
     {
@@ -63,7 +68,7 @@
       "module": "network",
       "module_label": "网络",
       "label": "端口扫描",
-      "description": "扫描目标主机的端口范围。",
+      "description": "扫描一个或多个主机/IP 范围的端口；支持 1,2,3、1,2-4、2-4、1-65535，端口留空时自动扫描常见端口。",
       "order": 20,
       "command_template": "nmap {host} {ports}",
       "fixed_args": {},
@@ -71,11 +76,11 @@
         {
           "name": "host",
           "task_arg": "host",
-          "label": "目标主机 / IP",
-          "hint": "要扫描的主机名或 IP。",
-          "description": "要扫描的主机名或 IP。",
+          "label": "目标主机 / IP / 范围",
+          "hint": "支持 example.com、192.168.1.0,192.168.1.1、192.168.1.100-200、192.168.100-200。",
+          "description": "支持 example.com、192.168.1.0,192.168.1.1、192.168.1.100-200、192.168.100-200。",
           "type": "text",
-          "required": false,
+          "required": true,
           "default": "127.0.0.1",
           "placeholder": "",
           "options": [],
@@ -88,46 +93,17 @@
         {
           "name": "ports",
           "task_arg": "ports",
-          "label": "端口范围",
-          "hint": "例如 1-1024 或 22,80,443。",
-          "description": "例如 1-1024 或 22,80,443。",
+          "label": "端口列表 / 范围（留空扫常见端口）",
+          "hint": "支持 1,2,3、1,2-4、2-4、1-65535；留空扫描内置常见端口。",
+          "description": "支持 1,2,3、1,2-4、2-4、1-65535；留空扫描内置常见端口。",
           "type": "text",
           "required": false,
-          "default": "1-1024",
-          "placeholder": "",
+          "default": "",
+          "placeholder": "例如 22,80,443 或 1-65535",
           "options": [],
           "default_from": "",
           "quote": "auto",
-          "omit_if_empty": false,
-          "prefix": "",
-          "suffix": ""
-        }
-      ]
-    },
-    {
-      "enabled": true,
-      "module": "network",
-      "module_label": "网络",
-      "label": "常用端口",
-      "description": "扫描 22/80/443/445/3389 等常用端口。",
-      "order": 21,
-      "command_template": "nmap {host} 22,80,443,445,3389",
-      "fixed_args": {},
-      "params": [
-        {
-          "name": "host",
-          "task_arg": "host",
-          "label": "目标主机 / IP",
-          "hint": "要扫描的主机名或 IP。",
-          "description": "要扫描的主机名或 IP。",
-          "type": "text",
-          "required": false,
-          "default": "127.0.0.1",
-          "placeholder": "",
-          "options": [],
-          "default_from": "",
-          "quote": "auto",
-          "omit_if_empty": false,
+          "omit_if_empty": true,
           "prefix": "",
           "suffix": ""
         }

@@ -34,7 +34,9 @@ F_WINDOW_UPDATE = 10
 F_STREAM_CLOSE = 11
 F_STREAM_RST = 12
 F_GOAWAY = 13
-MAX_FRAME = 32768
+MAX_FRAME = 131072
+OUTBUF_PAUSE_BYTES = 4 * 1024 * 1024
+OUTBUF_RESUME_BYTES = 2 * 1024 * 1024
 
 
 def _frame(ftype, sid=0, payload=b""):
@@ -104,7 +106,7 @@ def _connect_tunnel(args, index):
 class Stream(object):
     __slots__ = (
         "sid", "sock", "state", "inbuf", "peer_window", "local_window",
-        "remote_closed", "read_paused", "connect_deadline",
+        "remote_closed", "read_paused", "connect_deadline", "pending_credit",
     )
 
     def __init__(self, sid, sock, window, deadline):
@@ -117,13 +119,15 @@ class Stream(object):
         self.remote_closed = False
         self.read_paused = False
         self.connect_deadline = float(deadline)
+        self.pending_credit = 0
 
 
 def _mux_loop(sock, args, hello, stop_event):
     max_frame = int(hello.get("max_frame") or MAX_FRAME)
-    window = int(hello.get("window") or args.get("initial_window") or 262144)
+    window = int(hello.get("window") or args.get("initial_window") or 2097152)
     heartbeat = float(hello.get("heartbeat") or args.get("heartbeat_seconds") or 10)
     connect_timeout = float(args.get("connect_timeout") or 10)
+    credit_batch = max(32768, min(max_frame, max(32768, window // 8)))
     sock.setblocking(False)
     sel = selectors.DefaultSelector()
     streams = {}
@@ -270,7 +274,7 @@ def _mux_loop(sock, args, hello, stop_event):
     def handle_tunnel_read():
         nonlocal last_rx
         try:
-            data = sock.recv(262144)
+            data = sock.recv(1048576)
         except BlockingIOError:
             return
         if not data:
@@ -291,15 +295,18 @@ def _mux_loop(sock, args, hello, stop_event):
         nonlocal global_paused
         if not outbuf:
             return
-        try:
-            sent = sock.send(outbuf)
-        except BlockingIOError:
-            return
-        if sent <= 0:
-            raise EOFError("tunnel write failed")
-        del outbuf[:sent]
+        # Drain as much as the kernel accepts in one selector wake-up instead
+        # of one socket.send() per ready event.
+        while outbuf:
+            try:
+                sent = sock.send(outbuf)
+            except BlockingIOError:
+                break
+            if sent <= 0:
+                raise EOFError("tunnel write failed")
+            del outbuf[:sent]
         set_tunnel_events()
-        if global_paused and len(outbuf) < 1048576:
+        if global_paused and len(outbuf) < OUTBUF_RESUME_BYTES:
             global_paused = False
             for st in list(streams.values()):
                 set_target_events(st)
@@ -329,7 +336,12 @@ def _mux_loop(sock, args, hello, stop_event):
             if sent:
                 del st.inbuf[:sent]
                 st.local_window += sent
-                queue(F_WINDOW_UPDATE, st.sid, struct.pack(">I", sent))
+                st.pending_credit += sent
+                # Batch window credit while more data is queued, but flush
+                # immediately once the buffer drains so the peer never waits.
+                if st.pending_credit >= credit_batch or not st.inbuf:
+                    queue(F_WINDOW_UPDATE, st.sid, struct.pack(">I", st.pending_credit))
+                    st.pending_credit = 0
                 if st.remote_closed and not st.inbuf:
                     remove_stream(st)
                     return
@@ -337,7 +349,7 @@ def _mux_loop(sock, args, hello, stop_event):
         if (mask & selectors.EVENT_READ) and st.state == "open":
             if st.read_paused or st.peer_window <= 0 or global_paused:
                 return
-            limit = min(max_frame, st.peer_window, 65536)
+            limit = min(max_frame, st.peer_window)
             try:
                 data = st.sock.recv(limit)
             except BlockingIOError:
@@ -354,7 +366,7 @@ def _mux_loop(sock, args, hello, stop_event):
             queue(F_DATA, st.sid, data)
             if st.peer_window <= 0:
                 st.read_paused = True
-            if len(outbuf) > 2 * 1024 * 1024:
+            if len(outbuf) > OUTBUF_PAUSE_BYTES:
                 global_paused = True
             set_target_events(st)
 

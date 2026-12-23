@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "summary": "在 Windows 目标端通过 powershell.exe -NoLogo -NoProfile -NonInteractive -Command 执行 PowerShell 命令。命令字符串原样传递，反斜杠、正斜杠和 URL（如 http://）不会被替换或规范化。",
+  "usage": "powershell <命令>",
+  "notes": "高风险操作；专门对接 PowerShell，支持 PowerShell 语法、管道和对象输出。需要 cmd.exe 命令时请使用 exec 插件。命令文本按原样传递，不会把 http:// 替换为 http:\\\\。",
+  "args": [
+    {
+      "name": "command",
+      "label": "command",
+      "description": "要执行的完整 PowerShell 命令",
+      "hint": "要执行的完整 PowerShell 命令，例如 Get-ChildItem C:\\Windows。",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "timeout",
+      "label": "timeout",
+      "description": "执行超时秒数，0 表示不限制",
+      "hint": "执行超时秒数，0 表示不限制",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "powershell Get-Process",
+    "powershell Get-ChildItem C:\\Windows",
+    "powershell Invoke-WebRequest http://example.com",
+    "powershell Write-Output 'hello'"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "tools",
+      "module_label": "工具",
+      "label": "PowerShell 命令执行（Windows）",
+      "description": "通过 PowerShell 执行 Windows 命令；保留反斜杠与 URL，支持 PowerShell 语法。",
+      "order": 11,
+      "command_template": "powershell {command}",
+      "fixed_args": {},
+      "params": [
+        {
+          "name": "command",
+          "task_arg": "command",
+          "label": "PowerShell 命令",
+          "hint": "例如 Get-Process、Get-ChildItem C:\\Windows、Invoke-WebRequest http://example.com。",
+          "description": "例如 Get-Process、Get-ChildItem C:\\Windows、Invoke-WebRequest http://example.com。",
+          "type": "text",
+          "required": true,
+          "default": "Get-Process",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "none",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        }
+      ]
+    }
+  ]
+}

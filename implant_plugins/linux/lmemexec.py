@@ -179,8 +179,10 @@ def run(runtime, args):
         os.lseek(fd, 0, os.SEEK_SET)
         os.set_inheritable(fd, True)
         executable = f"/proc/self/fd/{fd}"
+        argv = [argv0]
+        argv.extend(extra)
         proc = subprocess.Popen(
-            [argv0, *extra],
+            argv,
             executable=executable,
             pass_fds=(fd,),
             stdin=subprocess.DEVNULL,

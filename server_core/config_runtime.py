@@ -14,6 +14,8 @@ class _EncryptedConfig:
             key_bytes = bytearray(parts[0])
             for part in parts[1:]:
                 for index, value in enumerate(part):
+                    if not isinstance(value, int):
+                        value = ord(value)
                     key_bytes[index] ^= value
             self._key = bytes(key_bytes)
 

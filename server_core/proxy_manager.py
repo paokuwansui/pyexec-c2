@@ -20,9 +20,17 @@ from .file_store import new_id, now_iso
 
 MAGIC = b"PXS1"
 HEADER = struct.Struct(">4sBBHII")
-MAX_FRAME = 32768
+# Larger frames and a multi-megabyte per-stream window avoid the classic
+# window/RTT throughput collapse on real WAN links.  The old defaults
+# (32 KiB frames / 256 KiB window) were fine on loopback but could stall bulk
+# transfers behind per-frame flow-control round trips.
+MAX_FRAME = 131072
 MAX_FRAME_LIMIT = 1024 * 1024
-DEFAULT_WINDOW = 262144
+DEFAULT_WINDOW = 2 * 1024 * 1024
+DEFAULT_CONNECTION_WINDOW = 8 * 1024 * 1024
+TUNNEL_WRITE_BATCH_BYTES = 1024 * 1024
+STREAM_WRITE_BATCH_BYTES = 262144
+PROXY_CONFIG_SCHEMA = 2
 HANDSHAKE_TIMEOUT = 15.0
 
 F_HELLO = 1
@@ -136,8 +144,11 @@ class _ServerStream:
         self.port = int(port)
         self.client_ip = client_ip
         self.client_port = int(client_port)
-        self.peer_window = int(manager._config["limits"]["stream_window_bytes"])
-        self.local_window = self.peer_window
+        stream_window = int(manager._config["limits"]["stream_window_bytes"])
+        connection_window = int(manager._config["limits"]["connection_window_bytes"])
+        self.window = max(16384, min(stream_window, connection_window))
+        self.peer_window = self.window
+        self.local_window = self.window
         self.max_frame = MAX_FRAME
         self.inbound: asyncio.Queue = asyncio.Queue()
         self.window_event = asyncio.Event()
@@ -217,15 +228,33 @@ class _ServerStream:
                     break
                 if not item:
                     continue
-                writer.write(item)
+                batch = bytearray(item)
+                close_after = False
+                # Coalesce queued F_DATA chunks into one socket write and one
+                # flow-control credit frame instead of draining/updating per
+                # 32 KiB frame.
+                while len(batch) < STREAM_WRITE_BATCH_BYTES:
+                    try:
+                        following = self.inbound.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                    if following is None:
+                        close_after = True
+                        break
+                    if following:
+                        batch.extend(following)
+                amount = len(batch)
+                writer.write(batch)
                 await writer.drain()
-                self.local_window += len(item)
-                self.bytes_down += len(item)
+                self.local_window += amount
+                self.bytes_down += amount
                 self.last_activity = time.time()
-                self.manager._add_bytes(0, len(item))
+                self.manager._add_bytes(0, amount)
                 try:
-                    await self.tunnel.send(F_WINDOW_UPDATE, self.sid, struct.pack(">I", len(item)))
+                    await self.tunnel.send(F_WINDOW_UPDATE, self.sid, struct.pack(">I", amount))
                 except Exception:
+                    break
+                if close_after:
                     break
         except Exception:
             pass
@@ -247,6 +276,8 @@ class _ServerStream:
         self.client_task = asyncio.current_task()
         self.writer_task = asyncio.create_task(self._writer_loop(writer))
         idle = float(self.manager._config["socks"].get("idle_timeout_seconds", 0) or 0)
+        if idle > 0:
+            self.watch_task = asyncio.create_task(self._watch_loop(idle))
         try:
             while not self.closed and not self.remote_closed:
                 if idle > 0 and time.time() - self.last_activity > idle:
@@ -256,10 +287,10 @@ class _ServerStream:
                     await self.window_event.wait()
                     continue
                 limit = min(self.max_frame, max(1, self.peer_window))
-                try:
-                    data = await asyncio.wait_for(reader.read(limit), timeout=0.5)
-                except asyncio.TimeoutError:
-                    continue
+                # Do not wrap every read in wait_for(): that creates/cancels an
+                # asyncio timer per chunk.  Idle timeout is handled by the
+                # watcher task instead.
+                data = await reader.read(limit)
                 if not data:
                     break
                 self.peer_window -= len(data)
@@ -357,7 +388,7 @@ class _Tunnel:
             while not self.closed:
                 first = await self.out_q.get()
                 batch = bytearray(first)
-                while len(batch) < 262144:
+                while len(batch) < TUNNEL_WRITE_BATCH_BYTES:
                     try:
                         batch.extend(self.out_q.get_nowait())
                     except asyncio.QueueEmpty:
@@ -383,7 +414,7 @@ class _Tunnel:
             stream = self.streams.get(stream_id)
             if stream is not None and len(payload) == 4:
                 amount = struct.unpack(">I", payload)[0]
-                stream.peer_window += amount
+                stream.peer_window = min(stream.window, stream.peer_window + amount)
                 stream.window_event.set()
             return
         if ftype == F_STREAM_OPEN_OK:
@@ -478,6 +509,11 @@ class ProxyManager:
         self._lock = threading.RLock()
         self.config_path = runtime.settings.config_dir / "proxy.json"
         self._config = self._load_config()
+        if getattr(self, "_config_needs_migration", False) and self.config_path.exists():
+            try:
+                self._save_config()
+            except Exception:
+                pass
         if not self._config["socks"].get("password"):
             self._config["socks"]["password"] = secrets.token_urlsafe(18)
             self._save_config()
@@ -496,7 +532,7 @@ class ProxyManager:
 
     def _defaults(self) -> dict:
         return {
-            "schema": 1,
+            "schema": PROXY_CONFIG_SCHEMA,
             "enabled": False,
             "socks": {
                 "host": "0.0.0.0",
@@ -525,7 +561,7 @@ class ProxyManager:
             "routing": {"mode": "auto", "default_beacon_id": ""},
             "limits": {
                 "stream_window_bytes": DEFAULT_WINDOW,
-                "connection_window_bytes": 8388608,
+                "connection_window_bytes": DEFAULT_CONNECTION_WINDOW,
                 "connect_timeout_seconds": 10,
             },
         }
@@ -539,6 +575,30 @@ class ProxyManager:
                     defaults = _deep_merge(defaults, raw)
         except Exception:
             pass
+        # Migrate the legacy 256 KiB / 32 KiB flow-control defaults.  Without
+        # this migration an upgraded installation keeps the old persisted
+        # config and never benefits from the larger window.
+        self._config_needs_migration = False
+        try:
+            raw_schema = int(defaults.get("schema") or 1)
+        except (TypeError, ValueError):
+            raw_schema = 1
+        if raw_schema < PROXY_CONFIG_SCHEMA:
+            limits = defaults.setdefault("limits", {})
+            try:
+                legacy_window = int(limits.get("stream_window_bytes") or 0)
+            except (TypeError, ValueError):
+                legacy_window = 0
+            if legacy_window <= 262144:
+                limits["stream_window_bytes"] = DEFAULT_WINDOW
+            try:
+                legacy_connection = int(limits.get("connection_window_bytes") or 0)
+            except (TypeError, ValueError):
+                legacy_connection = 0
+            if legacy_connection < DEFAULT_CONNECTION_WINDOW:
+                limits["connection_window_bytes"] = DEFAULT_CONNECTION_WINDOW
+            defaults["schema"] = PROXY_CONFIG_SCHEMA
+            self._config_needs_migration = True
         if not str(defaults["socks"].get("username") or "").strip():
             defaults["socks"]["username"] = "socks"
         defaults["socks"]["allowlist"] = _as_allowlist(defaults["socks"].get("allowlist"))
@@ -643,8 +703,8 @@ class ProxyManager:
         routing["default_beacon_id"] = str(routing.get("default_beacon_id") or "").strip()
         if mode == "fixed" and not routing["default_beacon_id"]:
             raise ValueError("fixed routing mode requires default_beacon_id")
-        limits["stream_window_bytes"] = _nonzero_int(limits.get("stream_window_bytes"), "stream_window_bytes", 16384, 4 * 1024 * 1024)
-        limits["connection_window_bytes"] = _nonzero_int(limits.get("connection_window_bytes"), "connection_window_bytes", 65536, 32 * 1024 * 1024)
+        limits["stream_window_bytes"] = _nonzero_int(limits.get("stream_window_bytes"), "stream_window_bytes", 16384, 16 * 1024 * 1024)
+        limits["connection_window_bytes"] = _nonzero_int(limits.get("connection_window_bytes"), "connection_window_bytes", 65536, 64 * 1024 * 1024)
         limits["connect_timeout_seconds"] = _nonzero_int(limits.get("connect_timeout_seconds"), "connect_timeout_seconds", 1, 120)
 
     def update_config(self, incoming: dict) -> dict:
@@ -756,7 +816,7 @@ class ProxyManager:
             tunnel_scheme = "tls" if cfg["tunnel"].get("tls_enabled") else "tcp"
             tunnel_public_url = f"{tunnel_scheme}://{format_url_host(tunnel_host)}:{cfg['tunnel']['port']}"
             result = {
-                "schema": 1,
+                "schema": int(self._config.get("schema") or PROXY_CONFIG_SCHEMA),
                 "running": bool(self._running),
                 "enabled": bool(cfg.get("enabled", False)),
                 "started_at": self._started_at,
@@ -835,6 +895,7 @@ class ProxyManager:
             int(cfg["tunnel"]["port"]),
             ssl=tls_ctx,
             reuse_address=True,
+            limit=MAX_FRAME_LIMIT,
         )
         try:
             socks_srv = await asyncio.start_server(
@@ -842,6 +903,7 @@ class ProxyManager:
                 cfg["socks"]["host"],
                 int(cfg["socks"]["port"]),
                 reuse_address=True,
+                limit=MAX_FRAME_LIMIT,
             )
         except Exception:
             tunnel_srv.close()
@@ -979,10 +1041,14 @@ class ProxyManager:
                 session.setdefault("indices", set()).add(index)
                 tunnel = _Tunnel(self, beacon_id, session_id, index, reader, writer, heartbeat=float(cfg["tunnel"]["heartbeat_seconds"]))
                 self._tunnels[(beacon_id, index)] = tunnel
+            effective_window = max(16384, min(
+                int(cfg["limits"]["stream_window_bytes"]),
+                int(cfg["limits"]["connection_window_bytes"]),
+            ))
             hello_ok = _json_payload({
                 "v": 1,
                 "heartbeat": int(cfg["tunnel"]["heartbeat_seconds"]),
-                "window": int(cfg["limits"]["stream_window_bytes"]),
+                "window": effective_window,
                 "max_frame": MAX_FRAME,
                 "max_streams": int(cfg["tunnel"]["max_streams_per_tunnel"]),
             })
@@ -1225,7 +1291,10 @@ class ProxyManager:
                 "ca_pem": self._tls_ca_pem() if cfg["tunnel"].get("tls_enabled", False) else "",
                 "pool_size": pool_size,
                 "heartbeat_seconds": int(cfg["tunnel"]["heartbeat_seconds"]),
-                "initial_window": int(cfg["limits"]["stream_window_bytes"]),
+                "initial_window": max(16384, min(
+                    int(cfg["limits"]["stream_window_bytes"]),
+                    int(cfg["limits"]["connection_window_bytes"]),
+                )),
                 "max_frame": MAX_FRAME,
                 "connect_timeout": int(cfg["limits"]["connect_timeout_seconds"]),
             }

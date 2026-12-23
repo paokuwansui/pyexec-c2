@@ -105,11 +105,26 @@ def load_settings(workdir: Path | None = None, host: str | None = None, port: in
     token_file = data_dir / "server_token.txt"
     ai_token_file = data_dir / "ai_token.txt"
     ai_approval_token_file = data_dir / "ai_approval_token.txt"
-    # Access tokens are generated fresh on every server startup. Existing
-    # token files are overwritten and old tokens become invalid immediately.
-    token = secrets.token_urlsafe(32)
-    ai_token = secrets.token_urlsafe(32)
-    ai_approval_token = secrets.token_urlsafe(32)
+    def read_secret(path: Path) -> str:
+        try:
+            return path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+    # Access tokens are generated fresh on every server startup by default.
+    # The explicit opt-in below lets an operator restart the backend for a
+    # code upgrade without invalidating already-distributed credentials.
+    preserve_existing = os.environ.get("PYEXEC2_PRESERVE_TOKENS", "").strip() == "1"
+    token = ""
+    ai_token = ""
+    ai_approval_token = ""
+    if preserve_existing:
+        token = read_secret(token_file)
+        ai_token = read_secret(ai_token_file)
+        ai_approval_token = read_secret(ai_approval_token_file)
+    if not (token and ai_token and ai_approval_token and len({token, ai_token, ai_approval_token}) == 3):
+        token = secrets.token_urlsafe(32)
+        ai_token = secrets.token_urlsafe(32)
+        ai_approval_token = secrets.token_urlsafe(32)
     write_secret(token_file, token)
     write_secret(ai_token_file, ai_token)
     write_secret(ai_approval_token_file, ai_approval_token)

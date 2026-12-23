@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import fnmatch
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .ai_catalog import ACTION_NAMES, ACTION_SPECS, AI_CATEGORIES, FEATURE_IDS, FEATURE_SPECS, feature_matches_query, get_action_spec, get_category, get_feature_spec, related_actions
 from .code_delivery import CodeDeliveryPipeline
 from .file_store import FileStore, new_id, now_iso
 from .at_rest import read_encrypted_json, write_encrypted_json
@@ -20,6 +22,7 @@ from .file_manager import FileManager
 from .data_plane import DataPlaneManager, DataPlaneError
 from .listener_manager import ListenerError, ListenerManager
 from .onboarding import OnboardingManager, OnboardingError
+from .payload_templates import PayloadTemplateError, PayloadTemplateManager
 from .proxy_manager import ProxyManager
 from .plugin_loader import PluginError, PluginLoader
 from .crypto import open_seal, seal
@@ -57,6 +60,9 @@ READ_ONLY_ACTIONS = {
     "approval.show",
     "approval.pending",
     "server.capabilities",
+    "ai.help.categories",
+    "ai.help.tools",
+    "ai.help.get",
     "proxy.get",
     "proxy.logs",
     "proxy.beacon.list",
@@ -71,9 +77,12 @@ READ_ONLY_ACTIONS = {
     "data_plane.get",
     "data_plane.access_logs",
     "group.list",
+    "group.default.get",
     "auto.global.get",
     "payload.list",
     "payload.show",
+    "payload.template.list",
+    "payload.template.get",
 }
 
 KNOWN_ACTIONS = frozenset({
@@ -85,13 +94,16 @@ KNOWN_ACTIONS = frozenset({
     "file.artifact.list", "file.artifact.show", "file.collect", "file.download", "file.list", "file.memexec",
     "file.push", "file.read", "file.settings.get", "file.settings.set", "file.ticket.create",
     "file.ticket.delete", "file.ticket.delete_invalid", "file.ticket.list", "file.ticket.update",
+    "ai.help.categories", "ai.help.tools", "ai.help.get",
     "file.upload", "file.upload_chunk", "file.write", "group.batch_dispatch", "group.create", "group.delete",
-    "group.list", "group.update", "listener.create", "listener.delete", "listener.list", "listener.protocols",
+    "group.default.get", "group.default.set", "group.list", "group.update", "listener.create", "listener.delete", "listener.list", "listener.protocols",
     "listener.remove", "listener.restart", "listener.show", "listener.start", "listener.stop",
     "maintenance.cleanup", "maintenance.logs.cleanup", "onboard.registrations.list", "onboard.rules.add",
     "onboard.rules.delete", "onboard.rules.list", "onboard.rules.update",
     "payload.generate_onetime", "payload.generate_registration", "payload.list", "payload.obfuscate",
-    "payload.revoke", "payload.rotate", "payload.show", "payload.ttl", "plugin.create", "plugin.delete",
+    "payload.revoke", "payload.rotate", "payload.show", "payload.ttl", "payload.template.create",
+    "payload.template.delete", "payload.template.get", "payload.template.list", "payload.template.reset",
+    "payload.template.save", "plugin.create", "plugin.delete",
     "plugin.help", "plugin.help.get", "plugin.help.reset", "plugin.help.save",
     "plugin.list", "plugin.reload", "plugin.save", "plugin.show", "protocol.upgrade",
     "proxy.get", "proxy.logs", "proxy.logs.clear", "proxy.config.set", "proxy.start", "proxy.stop", "proxy.password.reset",
@@ -118,7 +130,9 @@ class ServerRuntime:
         self.store = FileStore(settings.data_dir)
         self.pipeline = CodeDeliveryPipeline(self.store)
         self.plugins = PluginLoader(settings.workdir)
+        self.payload_templates = PayloadTemplateManager(self)
         self.tasks = TaskEngine(self.store, self.pipeline)
+        self.tasks.source_adapter = self._adapt_task_source
         self.listeners = ListenerManager(self)
         self.onboarding = OnboardingManager(self)
         self.file_manager = FileManager(self)
@@ -134,6 +148,27 @@ class ServerRuntime:
         self._ensure_config()
         self._purge_payload_history()
         self._load_active_payloads()
+
+    def _adapt_code_for_beacon(self, beacon_id: str, source: str) -> str:
+        """Apply the Beacon-bound payload template to delivered Python code."""
+        if not source:
+            return source
+        beacon = self.store.read_json(f"beacons/{beacon_id}/beacon.json", default={}) or {}
+        template_id = str(beacon.get("python_template_id") or "").strip()
+        if not template_id:
+            return source
+        try:
+            template = self.payload_templates.resolve(template_id)
+        except PayloadTemplateError:
+            return source
+        profile = str(template.get("profile") or "py3_modern")
+        if profile == "py3_modern" and not template.get("task_prelude"):
+            return source
+        return self.payload_templates.adapt_task_source(source, template)
+
+    # Backward-compatible internal alias used by tests and the TaskEngine hook.
+    def _adapt_task_source(self, beacon_id: str, source: str) -> str:
+        return self._adapt_code_for_beacon(beacon_id, source)
 
     def _refresh_payload_delivery_methods(self, record: dict) -> bool:
         """Rebuild stored delivery commands with the current formatter.
@@ -269,6 +304,7 @@ class ServerRuntime:
         beacon_id = payload["beacon_id"]
         rel = f"beacons/{beacon_id}/beacon.json"
         current = self.store.read_json(rel, default={})
+        is_new_beacon = not bool(current)
         now = now_iso()
         heartbeat = heartbeat_data or beacon.get("heartbeat") or {}
         reactivated = bool(current.get("removed"))
@@ -284,7 +320,14 @@ class ServerRuntime:
                 "hostname": beacon.get("hostname", current.get("hostname", "unknown")),
                 "platform": beacon.get("platform", current.get("platform", "unknown")),
                 "username": beacon.get("username", current.get("username", "")),
+                "uid": beacon.get("uid", current.get("uid")),
+                "euid": beacon.get("euid", current.get("euid")),
+                "is_admin": beacon.get("is_admin", current.get("is_admin")),
                 "python_version": beacon.get("python_version", current.get("python_version", "")),
+                "python_template_id": beacon.get("python_template_id") or payload.get("python_template_id") or current.get("python_template_id", ""),
+                "python_template_name": beacon.get("python_template_name") or payload.get("python_template_name") or current.get("python_template_name", ""),
+                "python_profile": beacon.get("python_profile") or payload.get("python_profile") or current.get("python_profile", "py3_modern"),
+                "callback_target": payload.get("callback_target") or current.get("callback_target", ""),
                 "cwd": beacon.get("cwd", current.get("cwd", "")),
                 "protocol": protocol,
                 "remote_ip": client_ip or current.get("remote_ip", ""),
@@ -317,7 +360,17 @@ class ServerRuntime:
                 },
             }
         )
+        # Privilege is derived from the latest heartbeat metadata; never let a
+        # previously derived value mask a changed username/platform.
+        current.pop("privilege_level", None)
+        current.pop("privilege", None)
+        explicit_privilege = beacon.get("privilege_level") or beacon.get("privilege") or heartbeat.get("privilege_level")
+        if explicit_privilege:
+            current["privilege_level"] = str(explicit_privilege).strip().lower()
+        current["privilege_level"] = self._beacon_privilege(current)
         self.store.write_json(rel, current)
+        if is_new_beacon:
+            self._assign_default_group(beacon_id)
         if not was_recent:
             auto_tasks = self._auto_tasks_for_beacon(beacon_id)
             if auto_tasks:
@@ -886,14 +939,342 @@ class ServerRuntime:
             "approvals": {"pending": pending_approvals, "total": total_approvals},
             "plugins": plugins,
             "groups": self._list_groups(),
+            "default_group": self._get_default_group(),
             "global_auto": {"tasks": self._global_auto_tasks()},
             "transfer_events": transfer_events,
             "server_time": now_iso(),
         }
 
+    def _ai_action_item(self, name: str, *, detail: bool = False) -> dict | None:
+        spec = get_action_spec(name)
+        if not spec:
+            return None
+        read_only = name in READ_ONLY_ACTIONS
+        approval_decision = name in APPROVAL_DECISION_ACTIONS
+        item = {
+            "name": name,
+            "category": spec.get("category", ""),
+            "summary": spec.get("summary", ""),
+            "args": spec.get("args", []),
+            "example": spec.get("example", {}),
+            "returns": spec.get("returns", ""),
+            "notes": spec.get("notes", ""),
+            "read_only": read_only,
+            "requires_approval_for_ai": bool(self.approval_mode == "per_action" and not read_only and not name.startswith("approval.")),
+            "approval_decision_only_roles": ["human", "ai_approval"] if approval_decision else [],
+        }
+        if detail:
+            example = {"action": name, "args": dict(spec.get("example") or {})}
+            if not read_only and not name.startswith("approval."):
+                example["note"] = "简明说明操作目的和预期结果"
+            item["request_example"] = example
+            item["related_actions"] = related_actions(name)
+            return item
+        return {
+            "name": name,
+            "category": item["category"],
+            "summary": item["summary"],
+            "arg_names": [arg.get("name") for arg in item["args"]],
+            "read_only": read_only,
+            "requires_approval_for_ai": item["requires_approval_for_ai"],
+            "approval_decision_only_roles": item["approval_decision_only_roles"],
+        }
+
+    def _ai_plugin_summary(self, meta: dict) -> dict:
+        help_data = meta.get("help") or {}
+        kind = str(meta.get("kind") or "")
+        name = str(meta.get("name") or "")
+        commands = list(meta.get("commands") or [])
+        if kind == "implant":
+            call_via = "task.create"
+        elif kind == "transport":
+            call_via = "listener.create"
+        elif kind == "server" and name.startswith("onboard"):
+            call_via = "onboard.rules.add"
+        elif kind == "server" and "server.report" in commands:
+            call_via = "server.report"
+        else:
+            call_via = "server.report" if kind == "server" else "task.create"
+        return {
+            "name": name,
+            "identifier": name,
+            "display_name": meta.get("display_name") or name,
+            "kind": kind,
+            "platform": meta.get("platform") or "all",
+            "commands": commands,
+            "call_via": call_via,
+            "risk": meta.get("risk") or "R1",
+            "summary": help_data.get("summary") or "",
+            "usage": help_data.get("usage") or "",
+            "error": meta.get("error") or "",
+        }
+
+    @staticmethod
+    def _plugin_matches_query(meta: dict, query: str) -> bool:
+        needle = str(query or "").strip().lower()
+        if not needle:
+            return True
+        help_data = meta.get("help") or {}
+        haystack = " ".join([
+            str(meta.get("name") or ""),
+            str(meta.get("display_name") or ""),
+            " ".join(str(item) for item in (meta.get("commands") or [])),
+            str(help_data.get("summary") or ""),
+            str(help_data.get("usage") or ""),
+            str(meta.get("description") or ""),
+        ]).lower()
+        return needle in haystack
+
+    def _ai_plugin_tools(self, args: dict, *, summaries_only: bool = True) -> list[dict]:
+        kind = str(args.get("kind") or "").strip().lower()
+        platform = str(args.get("platform") or "").strip().lower()
+        query = str(args.get("query") or args.get("name") or "").strip()
+        try:
+            limit = max(1, min(500, int(args.get("limit", 200) or 200)))
+        except (TypeError, ValueError):
+            limit = 200
+        out = []
+        for meta in self.plugins.list(kind=kind if kind in {"implant", "server", "transport"} else None):
+            meta_platform = str(meta.get("platform") or "all").lower()
+            if platform and platform not in {"all"} and meta_platform not in {platform, "all"}:
+                continue
+            if not self._plugin_matches_query(meta, query):
+                continue
+            out.append(self._ai_plugin_summary(meta) if summaries_only else meta)
+            if len(out) >= limit:
+                break
+        return out
+
+    def _ai_plugin_detail_candidates(self, name: str, platform: str = "", kind: str = "") -> list[dict]:
+        needle = str(name or "").strip().replace("\\", "/").lower()
+        if needle.endswith(".py"):
+            needle = needle[:-3]
+        platform = str(platform or "").strip().lower()
+        kind = str(kind or "").strip().lower()
+        scored = []
+        for meta in self.plugins.list(kind=kind if kind in {"implant", "server", "transport"} else None):
+            meta_platform = str(meta.get("platform") or "all").lower()
+            if platform and platform not in {"all"} and meta_platform not in {platform, "all"}:
+                continue
+            full_name = str(meta.get("name") or "").lower()
+            base_name = full_name.split("/")[-1]
+            commands = [str(item).lower() for item in (meta.get("commands") or [])]
+            aliases = set(commands) | {base_name, full_name}
+            for cmd in commands:
+                if len(cmd) > 1 and cmd[0] in {"l", "w"}:
+                    aliases.add(cmd[1:])
+            score = 0
+            if needle in {full_name, base_name}:
+                score = 100
+            elif needle in aliases:
+                score = 85
+            elif needle and (needle in full_name or needle in base_name or any(needle in cmd for cmd in commands)):
+                score = 50
+            if score:
+                scored.append((score, meta_platform != platform, len(full_name), meta))
+        if not scored:
+            return []
+        top_score = max(item[0] for item in scored)
+        # Exact identifier matches win over substring matches so an exact
+        # plugin name never returns unrelated prefixes such as lkilltask.
+        scored = [item for item in scored if item[0] == top_score]
+        scored.sort(key=lambda item: (-item[0], item[1], item[2]))
+        return [item[3] for item in scored]
+
+    def _ai_feature_summary(self, item: dict) -> dict:
+        return {
+            "id": item["id"],
+            "title": item["title"],
+            "area": item["area"],
+            "summary": item["summary"],
+            "access": item["access"],
+            "actions": list(item.get("actions") or []),
+            "plugins": list(item.get("plugins") or []),
+        }
+
+    def _ai_feature_detail(self, item: dict) -> dict:
+        result = dict(item)
+        result["local_only"] = item.get("access") == "web_local"
+        result["related_actions"] = [
+            {
+                "name": name,
+                "summary": (ACTION_SPECS.get(name) or {}).get("summary", ""),
+                "read_only": name in READ_ONLY_ACTIONS,
+            }
+            for name in (item.get("actions") or [])
+            if name in ACTION_SPECS
+        ]
+        result["next"] = "Use ai.help.get {action:<name>} for exact args and examples; use ai.help.tools {category:\"plugin_tools\"} for target plugins."
+        return result
+
+    def _ai_help_categories(self) -> dict:
+        plugin_metas = self.plugins.list(compact=True)
+        categories = []
+        for item in AI_CATEGORIES:
+            row = dict(item)
+            if item["id"] == "features":
+                row["action_count"] = 0
+                row["feature_count"] = len(FEATURE_SPECS)
+                row["example_features"] = list(FEATURE_IDS)[:5]
+                row["suggested_query"] = {"category": "features"}
+            elif item.get("virtual"):
+                row["plugin_count"] = len(plugin_metas)
+                row["action_count"] = 0
+                row["suggested_query"] = {"category": "plugin_tools", "platform": "linux"}
+            else:
+                names = [name for name in ACTION_NAMES if ACTION_SPECS[name].get("category") == item["id"]]
+                row["action_count"] = len(names)
+                row["example_actions"] = names[:4]
+                row["suggested_query"] = {"category": item["id"]}
+            categories.append(row)
+        return {
+            "categories": categories,
+            "counts": {
+                "actions": len(ACTION_NAMES),
+                "plugins": len(plugin_metas),
+                "features": len(FEATURE_SPECS),
+                "categories": len(categories),
+            },
+            "usage": {
+                "list_tools": "ai.help.tools {\"category\":\"proxy\"}",
+                "search": "ai.help.tools {\"query\":\"socks\"}",
+                "features": "ai.help.tools {\"category\":\"features\"}",
+                "feature_get": "ai.help.get {\"feature\":\"proxy-c2-tunnel\"}",
+                "plugin_tools": "ai.help.tools {\"category\":\"plugin_tools\",\"platform\":\"linux\",\"query\":\"socks\"}",
+                "detail": "ai.help.get {\"name\":\"proxy.config.set\"} or ai.help.get {\"plugin\":\"socksd\",\"platform\":\"linux\"}",
+            },
+        }
+
+    def _ai_help_tools(self, args: dict) -> dict:
+        category = str(args.get("category") or "").strip()
+        query = str(args.get("query") or "").strip()
+        platform = str(args.get("platform") or "").strip()
+        kind = str(args.get("kind") or "").strip()
+        try:
+            limit = max(1, min(500, int(args.get("limit", 200) or 200)))
+        except (TypeError, ValueError):
+            limit = 200
+        if not category and not query and not platform and not kind:
+            return self._ai_help_categories()
+        actions = []
+        plugins = []
+        features = []
+        if category == "plugin_tools" or (not category and (platform or kind)):
+            plugins = self._ai_plugin_tools({"query": query, "platform": platform, "kind": kind, "limit": limit})
+        elif category == "features":
+            matched = [item for item in FEATURE_SPECS.values() if feature_matches_query(item, query)]
+            features = [self._ai_feature_summary(item) for item in matched[:limit]]
+        elif category:
+            if not get_category(category):
+                raise RuntimeErrorBase(f"unknown help category: {category}")
+            names = [name for name in ACTION_NAMES if ACTION_SPECS[name].get("category") == category]
+            if query:
+                q = query.lower()
+                names = [name for name in names if q in (name + " " + ACTION_SPECS[name].get("summary", "") + " " + " ".join(arg.get("name", "") for arg in ACTION_SPECS[name].get("args", []))).lower()]
+                features = [self._ai_feature_summary(item) for item in FEATURE_SPECS.values() if feature_matches_query(item, query)][:limit]
+            actions = [self._ai_action_item(name) for name in names[:limit]]
+        else:
+            q = query.lower()
+            names = [
+                name for name in ACTION_NAMES
+                if q in (name + " " + ACTION_SPECS[name].get("summary", "") + " " + ACTION_SPECS[name].get("category", "") + " " + " ".join(arg.get("name", "") for arg in ACTION_SPECS[name].get("args", []))).lower()
+            ]
+            actions = [self._ai_action_item(name) for name in names[:limit]]
+            plugin_limit = max(1, limit - len(plugins))
+            plugins = self._ai_plugin_tools({"query": query, "platform": platform, "kind": kind, "limit": plugin_limit})
+            features = [self._ai_feature_summary(item) for item in FEATURE_SPECS.values() if feature_matches_query(item, query)][:limit]
+        resolved_category = get_category(category) if category else None
+        return {
+            "category": category,
+            "category_title": (resolved_category or {}).get("title", ""),
+            "query": query,
+            "actions": actions,
+            "plugins": plugins,
+            "features": features,
+            "counts": {"actions": len(actions), "plugins": len(plugins), "features": len(features)},
+            "next": "Use ai.help.get with name/action for full action args and examples, feature for a workflow guide, or plugin+platform for full plugin help.",
+        }
+
+    def _ai_help_get(self, args: dict) -> dict:
+        raw_name = str(args.get("name") or "").strip()
+        action_name = str(args.get("action") or "").strip()
+        feature_name = str(args.get("feature") or "").strip()
+        plugin_name = str(args.get("plugin") or "").strip()
+        platform = str(args.get("platform") or "").strip()
+        kind = str(args.get("kind") or "").strip()
+        candidates = []
+        if action_name:
+            candidates.append(action_name)
+        if raw_name and raw_name in ACTION_SPECS:
+            candidates.append(raw_name)
+        for name in candidates:
+            item = self._ai_action_item(name, detail=True)
+            if item:
+                return {"found": True, "type": "action", "item": item}
+        for candidate in (feature_name, raw_name):
+            if not candidate:
+                continue
+            feature = get_feature_spec(candidate)
+            if feature:
+                return {"found": True, "type": "feature", "item": self._ai_feature_detail(feature)}
+        plugin_query = plugin_name or (raw_name if not feature_name else "")
+        if plugin_query:
+            matches = self._ai_plugin_detail_candidates(plugin_query, platform=platform, kind=kind)
+            if len(matches) == 1:
+                meta = matches[0]
+                detail = self.plugins.help_detail(str(meta.get("kind") or "implant"), str(meta.get("name") or ""))
+                help_data = detail.get("help") or {}
+                item = {
+                    "name": meta.get("name"),
+                    "display_name": meta.get("display_name") or meta.get("name"),
+                    "kind": meta.get("kind"),
+                    "platform": meta.get("platform") or "all",
+                    "commands": list(meta.get("commands") or []),
+                    "risk": meta.get("risk") or "R1",
+                    "summary": help_data.get("summary") or "",
+                    "usage": help_data.get("usage") or "",
+                    "args": help_data.get("args") or [],
+                    "examples": help_data.get("examples") or [],
+                    "notes": help_data.get("notes") or "",
+                    "quick": help_data.get("quick") or [],
+                    "help_source": detail.get("help_source") or "auto",
+                    "dispatch_example": {
+                        "action": "task.create",
+                        "args": {"beacon_id": "beacon_xxx", "plugin": str((meta.get("commands") or [meta.get("name")])[0]), "args": {}},
+                    },
+                }
+                return {"found": True, "type": "plugin", "item": item}
+            if len(matches) > 1:
+                return {
+                    "found": True,
+                    "type": "plugin_matches",
+                    "multiple": True,
+                    "matches": [self._ai_plugin_summary(meta) for meta in matches[:20]],
+                    "hint": "Multiple platform variants matched. Pass platform=linux/windows or exact plugin name to ai.help.get.",
+                }
+        # Suggestions when nothing matched.
+        needle = (plugin_query or feature_name or action_name or raw_name).lower()
+        action_suggestions = [name for name in ACTION_NAMES if needle and needle in name.lower()][:10]
+        feature_suggestions = [item["id"] for item in FEATURE_SPECS.values() if feature_matches_query(item, needle)][:10]
+        plugin_suggestions = [item["name"] for item in self._ai_plugin_tools({"query": needle, "platform": platform, "kind": kind, "limit": 10})]
+        return {
+            "found": False,
+            "query": plugin_query or feature_name or action_name or raw_name,
+            "action_suggestions": action_suggestions,
+            "feature_suggestions": feature_suggestions,
+            "plugin_suggestions": plugin_suggestions,
+            "hint": "Use ai.help.tools to discover action/plugin/feature names by category or query.",
+        }
+
     async def _dispatch(self, action: str, args: dict, actor: str = "human") -> Any:
         if action == "ui.snapshot":
             return self.ui_snapshot(actor=actor)
+        if action == "ai.help.categories":
+            return self._ai_help_categories()
+        if action == "ai.help.tools":
+            return self._ai_help_tools(args)
+        if action == "ai.help.get":
+            return self._ai_help_get(args)
         if action == "server.status":
             return {
                 "workdir": str(self.settings.workdir),
@@ -951,8 +1332,8 @@ class ServerRuntime:
             self.store.event("maintenance.cleanup", result, actor="human")
             return result
         if action == "maintenance.logs.cleanup":
-            if actor != "human" or not bool(args.get("confirm", False)):
-                raise RuntimeErrorBase("manual human confirmation is required for log cleanup")
+            if not bool(args.get("confirm", False)):
+                raise RuntimeErrorBase("confirm=true is required for log cleanup")
             truncated = 0
             for path in (self.settings.logs_dir.glob("*.log") if self.settings.logs_dir.exists() else []):
                 try:
@@ -968,10 +1349,17 @@ class ServerRuntime:
                 "read_only_actions": sorted(READ_ONLY_ACTIONS),
                 "approval_mode": self.approval_mode,
                 "approval_exempt_prefix": "approval.",
-                "note": "Human token bypasses approval policy; AI token is subject to approval mode.",
+                "help": {
+                    "categories": "ai.help.categories",
+                    "tools": "ai.help.tools",
+                    "get": "ai.help.get",
+                    "plugins": "plugin.list / plugin.help / plugin.help.get",
+                    "usage": "Call ai.help.categories, then ai.help.tools for a category, then ai.help.get for exact args and examples. Use ai.help.tools category=plugin_tools for target plugin tools.",
+                },
+                "note": "Human token bypasses approval policy; AI worker token has the same control-plane operations as humans except approval decisions and is governed by approval mode.",
                 "roles": {
                     "human": "Web/local operator token; always allowed without approval.",
-                    "ai": "AI worker token; governed by all_allow or per_action and cannot decide approvals.",
+                    "ai": "AI worker token; full control-plane operation access subject to all_allow or per_action, cannot decide approvals.",
                     "ai_approval": "AI approval token; can approve/reject AI operations.",
                 },
             }
@@ -1052,6 +1440,10 @@ class ServerRuntime:
             return self._set_global_auto(args)
         if action == "group.list":
             return self._list_groups()
+        if action == "group.default.get":
+            return self._get_default_group()
+        if action == "group.default.set":
+            return self._set_default_group(args)
         if action == "group.create":
             return self._create_group(args)
         if action == "group.update":
@@ -1130,6 +1522,37 @@ class ServerRuntime:
             return self.proxy.close_connection(args.get("connection_id", ""))
         if action == "proxy.connection.close_all":
             return self.proxy.close_all_connections(args.get("beacon_id", ""))
+        if action == "payload.template.list":
+            return self.payload_templates.list()
+        if action == "payload.template.get":
+            try:
+                return self.payload_templates.get(str(args.get("template_id") or ""))
+            except PayloadTemplateError as exc:
+                raise RuntimeErrorBase(str(exc)) from exc
+        if action == "payload.template.save":
+            try:
+                return self.payload_templates.save(str(args.get("template_id") or ""), args)
+            except PayloadTemplateError as exc:
+                raise RuntimeErrorBase(str(exc)) from exc
+        if action == "payload.template.reset":
+            try:
+                return self.payload_templates.reset(str(args.get("template_id") or ""))
+            except PayloadTemplateError as exc:
+                raise RuntimeErrorBase(str(exc)) from exc
+        if action == "payload.template.create":
+            try:
+                return self.payload_templates.create(
+                    str(args.get("name") or ""),
+                    base_id=args.get("base_id"),
+                    profile=args.get("profile"),
+                )
+            except PayloadTemplateError as exc:
+                raise RuntimeErrorBase(str(exc)) from exc
+        if action == "payload.template.delete":
+            try:
+                return self.payload_templates.delete(str(args.get("template_id") or ""))
+            except PayloadTemplateError as exc:
+                raise RuntimeErrorBase(str(exc)) from exc
         if action in {"payload.list", "payload.show"}:
             from .payload_builder import PayloadBuilder
             self._prune_expired_active_payloads()
@@ -1382,7 +1805,7 @@ class ServerRuntime:
                 "protocol": target,
                 "host": args.get("host", ""),
                 "port": args.get("port"),
-                "transport_code": get_transport_source(target),
+                "transport_code": self._adapt_code_for_beacon(beacon_id, get_transport_source(target)),
             }
             for key in ("url", "token", "key"):
                 if args.get(key):
@@ -1590,11 +2013,61 @@ class ServerRuntime:
         self.store.event("auto.global_updated", {"tasks": len(record["tasks"])})
         return record
 
+    @staticmethod
+    def _auto_filter_list(value) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [part.strip() for part in re.split(r"[\n,]+", value) if part.strip()]
+        if isinstance(value, (list, tuple, set)):
+            return [str(part).strip() for part in value if str(part).strip()]
+        return []
+
+    def _normalize_auto_filters(self, raw) -> dict:
+        if not isinstance(raw, dict):
+            return {}
+        out: dict[str, list[str]] = {}
+        platform_values = self._auto_filter_list(raw.get("platforms") if raw.get("platforms") is not None else raw.get("platform"))
+        platforms = [item.lower() for item in platform_values if item.lower() in {"linux", "windows"}]
+        if platforms:
+            out["platforms"] = list(dict.fromkeys(platforms))
+        privilege_values = self._auto_filter_list(raw.get("privileges") if raw.get("privileges") is not None else raw.get("privilege"))
+        aliases = {
+            "user": "user", "normal": "user", "普通用户": "user",
+            "root": "root",
+            "administrator": "administrator", "admin": "administrator",
+            "system": "system",
+        }
+        privileges = []
+        for item in privilege_values:
+            low = item.lower()
+            if low in {"privileged", "high", "high_privilege", "高权限"}:
+                privileges.extend(["root", "administrator", "system"])
+            elif low in aliases:
+                privileges.append(aliases[low])
+            elif item in aliases:
+                privileges.append(aliases[item])
+        if privileges:
+            out["privileges"] = list(dict.fromkeys(privileges))
+        protocol_values = self._auto_filter_list(raw.get("protocols") if raw.get("protocols") is not None else raw.get("protocol"))
+        protocols = [item.lower() for item in protocol_values if item.lower() in {"tcp", "udp", "http", "https", "dns"}]
+        if protocols:
+            out["protocols"] = list(dict.fromkeys(protocols))
+        usernames = self._auto_filter_list(raw.get("usernames") if raw.get("usernames") is not None else raw.get("username"))
+        if usernames:
+            out["usernames"] = list(dict.fromkeys(usernames))
+        hostnames = self._auto_filter_list(raw.get("hostnames") if raw.get("hostnames") is not None else raw.get("hostname"))
+        if hostnames:
+            out["hostnames"] = list(dict.fromkeys(hostnames))
+        return out
+
     def _normalize_auto_tasks(self, tasks) -> list[dict]:
         out = []
         for item in tasks or []:
             if isinstance(item, str):
-                out.append({"plugin": item.strip(), "args": {}, "command": item.strip()})
+                command = item.strip()
+                if command:
+                    out.append({"plugin": command, "args": {}, "command": command, "filters": {}})
             elif isinstance(item, dict):
                 plugin = str(item.get("plugin") or item.get("command") or "").strip()
                 if plugin:
@@ -1602,8 +2075,72 @@ class ServerRuntime:
                         "plugin": plugin,
                         "args": item.get("args") or {},
                         "command": str(item.get("command") or plugin),
+                        "filters": self._normalize_auto_filters(item.get("filters") or {}),
                     })
         return out
+
+    @staticmethod
+    def _beacon_privilege(beacon: dict) -> str:
+        explicit = str((beacon or {}).get("privilege_level") or (beacon or {}).get("privilege") or "").strip().lower()
+        aliases = {
+            "user": "user", "normal": "user", "普通用户": "user",
+            "root": "root",
+            "administrator": "administrator", "admin": "administrator",
+            "system": "system",
+        }
+        if explicit in aliases:
+            return aliases[explicit]
+        platform = str((beacon or {}).get("platform") or "").strip().lower()
+        username = str((beacon or {}).get("username") or "").strip()
+        low = username.lower()
+        if platform == "windows":
+            if low in {"system", "nt authority\\system", "localsystem", "local system"} or low.endswith("\\system"):
+                return "system"
+            if low in {"administrator", "admin"} or low.endswith("\\administrator"):
+                return "administrator"
+            if (beacon or {}).get("is_admin") is True:
+                return "administrator"
+            return "user"
+        if low == "root" or str((beacon or {}).get("uid") or (beacon or {}).get("euid") or "") == "0":
+            return "root"
+        if (beacon or {}).get("is_admin") is True:
+            return "root"
+        return "user"
+
+    @staticmethod
+    def _match_filter_patterns(value, patterns) -> bool:
+        text = str(value or "").lower()
+        for pattern in patterns or []:
+            needle = str(pattern or "").strip().lower()
+            if not needle:
+                continue
+            if any(ch in needle for ch in "*?["):
+                if fnmatch.fnmatchcase(text, needle):
+                    return True
+            elif needle in text:
+                return True
+        return False
+
+    def _auto_task_matches_beacon(self, task: dict, beacon: dict) -> bool:
+        filters = (task or {}).get("filters") or {}
+        if not filters:
+            return True
+        if not isinstance(beacon, dict) or not beacon:
+            return False
+        platform = str(beacon.get("platform") or "").strip().lower()
+        if filters.get("platforms") and platform not in filters["platforms"]:
+            return False
+        if filters.get("privileges") and self._beacon_privilege(beacon) not in filters["privileges"]:
+            return False
+        if filters.get("usernames") and not self._match_filter_patterns(beacon.get("username", ""), filters["usernames"]):
+            return False
+        if filters.get("hostnames") and not self._match_filter_patterns(beacon.get("hostname", ""), filters["hostnames"]):
+            return False
+        if filters.get("protocols"):
+            protocol = str(beacon.get("protocol") or "").strip().lower()
+            if protocol not in filters["protocols"]:
+                return False
+        return True
 
     def _list_groups(self) -> list[dict]:
         out = []
@@ -1612,6 +2149,44 @@ class ServerRuntime:
             if record:
                 out.append(record)
         return sorted(out, key=lambda item: item.get("created_at", ""))
+
+    def _get_default_group(self) -> dict:
+        record = self.store.read_json("auto/default_group.json", default={}) or {}
+        group_id = str(record.get("group_id") or "").strip()
+        group = None
+        if group_id:
+            group = self.store.read_json(f"groups/{group_id}/group.json", default=None)
+            if not group:
+                group_id = ""
+        return {"group_id": group_id, "group": group, "updated_at": record.get("updated_at")}
+
+    def _set_default_group(self, args: dict) -> dict:
+        group_id = str(args.get("group_id") or "").strip()
+        if group_id:
+            group = self.store.read_json(f"groups/{group_id}/group.json", default=None)
+            if not group:
+                raise RuntimeErrorBase("group not found")
+        self.store.write_json("auto/default_group.json", {"group_id": group_id, "updated_at": now_iso()})
+        self.store.event("group.default_updated", {"group_id": group_id})
+        return self._get_default_group()
+
+    def _assign_default_group(self, beacon_id: str) -> None:
+        default = self._get_default_group()
+        group_id = str(default.get("group_id") or "").strip()
+        if not group_id:
+            return
+        rel = f"groups/{group_id}/group.json"
+        group = self.store.read_json(rel, default=None)
+        if not group:
+            return
+        members = list(dict.fromkeys(group.get("beacon_ids") or []))
+        if beacon_id in members:
+            return
+        members.append(beacon_id)
+        group["beacon_ids"] = members
+        group["updated_at"] = now_iso()
+        self.store.write_json(rel, group)
+        self.store.event("group.default_assigned", {"group_id": group_id, "beacon_id": beacon_id})
 
     def _create_group(self, args: dict) -> dict:
         name = str(args.get("name", "")).strip()
@@ -1655,6 +2230,9 @@ class ServerRuntime:
         if not record:
             raise RuntimeErrorBase("group not found")
         self.store.delete(f"groups/{group_id}")
+        default = self.store.read_json("auto/default_group.json", default={}) or {}
+        if str(default.get("group_id") or "") == group_id:
+            self.store.write_json("auto/default_group.json", {"group_id": "", "updated_at": now_iso()})
         self.store.event("group.deleted", {"group_id": group_id})
         return {"id": group_id, "deleted": True}
 
@@ -1663,9 +2241,17 @@ class ServerRuntime:
         return self._normalize_auto_tasks(record.get("tasks") or [])
 
     def _auto_tasks_for_beacon(self, beacon_id: str) -> list[dict]:
-        # Global automatic commands execute for every Beacon on reconnect,
-        # regardless of group membership.
-        return self._global_auto_tasks()
+        tasks = self._global_auto_tasks()
+        if not tasks:
+            return []
+        beacon = self.store.read_json(f"beacons/{beacon_id}/beacon.json", default=None)
+        matched = []
+        for task in tasks:
+            if not (task.get("filters") or {}):
+                matched.append(task)
+            elif isinstance(beacon, dict) and beacon and self._auto_task_matches_beacon(task, beacon):
+                matched.append(task)
+        return matched
 
 
     def _batch_dispatch_group(self, args: dict) -> dict:
@@ -1678,13 +2264,18 @@ class ServerRuntime:
             raise RuntimeErrorBase("no tasks configured for group")
         created = []
         skipped = []
+        filtered = []
         for beacon_id in group.get("beacon_ids") or []:
             try:
                 self._require_online_beacon(beacon_id)
             except Exception:
                 skipped.append(beacon_id)
                 continue
+            beacon = self.store.read_json(f"beacons/{beacon_id}/beacon.json", default=None)
             for template in tasks:
+                if not self._auto_task_matches_beacon(template, beacon or {}):
+                    filtered.append({"beacon_id": beacon_id, "command": template.get("command") or template.get("plugin")})
+                    continue
                 task = self.tasks.create_task(
                     beacon_id,
                     plugin=template["plugin"],
@@ -1693,7 +2284,7 @@ class ServerRuntime:
                     risk="R1",
                 )
                 created.append(task)
-        return {"group_id": group_id, "created": created, "skipped": skipped}
+        return {"group_id": group_id, "created": created, "skipped": skipped, "filtered": filtered}
 
     @classmethod
     def _redact_task_for_ai(cls, task: dict) -> dict:

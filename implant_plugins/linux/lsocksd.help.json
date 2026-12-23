@@ -1,0 +1,192 @@
+{
+  "schema": 1,
+  "summary": "在 Beacon 所在目标主机上启动本地 SOCKS5 代理监听端口，将客户端 TCP 连接经 SOCKS5 转发到目标地址；支持无认证或用户名密码认证。",
+  "usage": "socksd start <监听端口> [--listen-host 地址] [--username 用户 --password 密码] | socksd list | socksd stop <server_id>",
+  "notes": "高风险操作；监听端口开放在目标主机上而不是 C2 服务器上。与 C2 反向隧道不同：本插件在目标本机监听 SOCKS5，适合目标所在网络内直接作为代理使用；需要从 C2 侧统一出口时请使用 C2 反向隧道模式。",
+  "args": [
+    {
+      "name": "op",
+      "label": "op",
+      "description": "操作：start/list/status/stop，默认 start",
+      "hint": "操作：start/list/status/stop，默认 start",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "port",
+      "label": "port",
+      "description": "目标端 SOCKS5 监听端口，1-65535",
+      "hint": "目标端 SOCKS5 监听端口，1-65535",
+      "type": "text",
+      "required": false,
+      "default": "1080",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "listen_host",
+      "label": "listen_host",
+      "description": "监听地址，默认 0.0.0.0",
+      "hint": "监听地址，默认 0.0.0.0",
+      "type": "text",
+      "required": false,
+      "default": "0.0.0.0",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "username",
+      "label": "username",
+      "description": "可选 SOCKS5 用户名；设置后必须同时设置密码",
+      "hint": "可选 SOCKS5 用户名；设置后必须同时设置密码",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "password",
+      "label": "password",
+      "description": "可选 SOCKS5 密码；与用户名同时设置才启用认证",
+      "hint": "可选 SOCKS5 密码；与用户名同时设置才启用认证",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "server_id",
+      "label": "server_id",
+      "description": "list 返回的 SOCKS5 监听实例 ID，用于 stop",
+      "hint": "list 返回的 SOCKS5 监听实例 ID，用于 stop",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "max_connections",
+      "label": "max_connections",
+      "description": "最大并发连接数，默认 256，最大 4096",
+      "hint": "最大并发连接数，默认 256，最大 4096",
+      "type": "text",
+      "required": false,
+      "default": "256",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "socksd 1080",
+    "socksd 1080 --listen-host 0.0.0.0 --username sockuser --password sockpass",
+    "socksd list",
+    "socksd stop sd_xxxxxxxxxxxx"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "network",
+      "module_label": "网络",
+      "label": "启动目标 SOCKS5 代理",
+      "description": "在目标主机监听一个 SOCKS5 端口并转发流量。",
+      "order": 30,
+      "command_template": "socksd {listen_host} {port}",
+      "fixed_args": {
+        "op": "start"
+      },
+      "params": [
+        {
+          "name": "listen_host",
+          "task_arg": "listen_host",
+          "label": "监听地址",
+          "hint": "默认 0.0.0.0；目标内网可访问时也可填 0.0.0.0。",
+          "description": "默认 0.0.0.0；目标内网可访问时也可填 0.0.0.0。",
+          "type": "text",
+          "required": false,
+          "default": "0.0.0.0",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "none",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        },
+        {
+          "name": "port",
+          "task_arg": "port",
+          "label": "监听端口",
+          "hint": "目标端 SOCKS5 监听端口，例如 1080。",
+          "description": "目标端 SOCKS5 监听端口，例如 1080。",
+          "type": "text",
+          "required": true,
+          "default": "1080",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "none",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        }
+      ]
+    },
+    {
+      "enabled": true,
+      "module": "network",
+      "module_label": "网络",
+      "label": "查看目标 SOCKS5 代理",
+      "description": "查看目标主机上的 SOCKS5 监听实例。",
+      "order": 31,
+      "command_template": "socksd list",
+      "fixed_args": {
+        "op": "list"
+      },
+      "params": []
+    },
+    {
+      "enabled": true,
+      "module": "network",
+      "module_label": "网络",
+      "label": "停止目标 SOCKS5 代理",
+      "description": "停止目标主机上指定的 SOCKS5 监听实例。",
+      "order": 32,
+      "command_template": "socksd stop {server_id}",
+      "fixed_args": {
+        "op": "stop"
+      },
+      "params": [
+        {
+          "name": "server_id",
+          "task_arg": "server_id",
+          "label": "server_id",
+          "hint": "list 返回的监听实例 ID，例如 sd_xxxxxxxxxxxx。",
+          "description": "list 返回的监听实例 ID，例如 sd_xxxxxxxxxxxx。",
+          "type": "text",
+          "required": true,
+          "default": "",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "none",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        }
+      ]
+    }
+  ]
+}

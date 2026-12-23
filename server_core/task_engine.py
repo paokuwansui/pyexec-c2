@@ -44,7 +44,14 @@ class TaskEngine:
         self._leases: dict[str, dict] = {}
         self._execution_deadlines: dict[str, tuple[str, float]] = {}
         self._last_cancel_scan = 0.0
+        self.source_adapter = None
         self._recover_interrupted_tasks()
+
+    def _adapt_source(self, beacon_id: str, source: str) -> str:
+        adapter = getattr(self, "source_adapter", None)
+        if not source or not callable(adapter):
+            return source
+        return adapter(str(beacon_id or ""), source)
 
     def _recover_interrupted_tasks(self) -> None:
         for directory in self.store.list_dirs("tasks"):
@@ -163,24 +170,35 @@ class TaskEngine:
         if plugin_platform and plugin_platform not in {"all", beacon_platform}:
             raise TaskError(f"plugin {plugin} platform {plugin_platform} does not match beacon platform {beacon_platform}")
 
-    def _plugin_exists(self, name: str) -> bool:
+    def _plugin_exists(self, name: str, platform_dir: str = "") -> bool:
         plugins_root = self.store.root.parent / "implant_plugins"
-        return any(path.stem == name or path.relative_to(plugins_root).as_posix()[:-3] == name for path in plugins_root.rglob("*.py"))
+        for path in plugins_root.rglob("*.py"):
+            rel = path.relative_to(plugins_root).as_posix()
+            if platform_dir and not (rel.startswith(platform_dir + "/") or rel.startswith("common/") or "/" not in rel):
+                continue
+            if path.stem == name or rel[:-3] == name:
+                return True
+        return False
 
     def resolve_plugin(self, beacon_id: str, plugin: str) -> str:
         if not plugin or plugin.startswith("control."):
             return plugin
         record = self.store.read_json(f"beacons/{beacon_id}/beacon.json", default={})
         platform = str(record.get("platform", "")).lower()
+        platform_dir = platform if platform in {"linux", "windows"} else ""
         prefix = "l" if platform == "linux" else "w" if platform == "windows" else ""
         requested = _PLUGIN_ALIASES.get(plugin, plugin)
-        # Exact, already-prefixed names are accepted as-is.
-        if self._plugin_exists(requested):
+        # Prefer plugins in the beacon platform's own directory so Windows can
+        # expose native names such as exec/powershell without colliding with
+        # Linux plugins.
+        if platform_dir and self._plugin_exists(requested, platform_dir):
             return requested
         if prefix:
             prefixed = prefix + requested
-            if self._plugin_exists(prefixed):
+            if self._plugin_exists(prefixed, platform_dir):
                 return prefixed
+        if not platform_dir and self._plugin_exists(requested):
+            return requested
         return plugin
 
     @staticmethod
@@ -386,7 +404,7 @@ class TaskEngine:
             "task_id": task_id,
             "plugin": raw.get("plugin"),
             "mode": raw.get("mode", "plugin"),
-            "source": raw.get("source", ""),
+            "source": self._adapt_source(beacon_id, raw.get("source", "")),
             "args": raw.get("args", {}),
             "display": raw.get("display", ""),
         }]
@@ -513,7 +531,7 @@ class TaskEngine:
                         "task_id": task_id,
                         "plugin": record.get("plugin"),
                         "mode": record.get("mode", "plugin"),
-                        "source": record.get("source", ""),
+                        "source": self._adapt_source(beacon_id, record.get("source", "")),
                         "args": record.get("args", {}),
                         "display": record.get("display", ""),
                     }

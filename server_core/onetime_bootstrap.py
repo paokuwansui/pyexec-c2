@@ -111,9 +111,20 @@ def _claim(waiter_id="", attempt=0):
 
 
 def _run_payload(source):
-    scope = globals()
-    scope["__file__"] = "<onetime-payload>"
-    exec(compile(source, "<onetime-payload>", "exec"), scope)
+    try:
+        _prefix = source.lstrip()[:40]
+    except Exception:
+        _prefix = ""
+    # Server-generated takeover chain snippets need the bootstrap globals; the
+    # actual stage2 payload gets an isolated globals dict so the Python 2
+    # compatibility prelude is applied exactly once instead of recursively
+    # patching its own wrappers in the bootstrap namespace.
+    if _prefix.startswith("_wait_for_takeover("):
+        _scope = globals()
+        _scope["__file__"] = "<onetime-payload>"
+        exec(compile(source, "<onetime-payload>", "exec"), _scope)
+    else:
+        exec(compile(source, "<onetime-payload>", "exec"), {"__file__": "<onetime-payload>"})
 
 
 def _wait_for_takeover(waiter_id, retries, interval):
@@ -125,7 +136,7 @@ def _wait_for_takeover(waiter_id, retries, interval):
             response = _claim(waiter_id=waiter_id, attempt=attempt)
         except Exception:
             continue
-        source = str(response.get("source") or "")
+        source = response.get("source") or ""
         if source:
             _run_payload(source)
             return
@@ -138,7 +149,7 @@ def main():
     except Exception as exc:
         print("one-time claim failed: " + str(exc), file=sys.stderr)
         raise SystemExit(1)
-    source = str(response.get("source") or "")
+    source = response.get("source") or ""
     if not source:
         raise SystemExit(1)
     _run_payload(source)

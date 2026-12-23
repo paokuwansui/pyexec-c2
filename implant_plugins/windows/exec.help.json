@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "summary": "在 Windows 目标端通过 cmd.exe /d /s /c 执行命令。命令字符串原样传给 cmd，反斜杠、正斜杠和 URL（如 http://）不会被替换或规范化。",
+  "usage": "exec <命令>",
+  "notes": "高风险操作；专门对接 cmd.exe，不再支持 --shell 参数、direct 模式或 PowerShell 语法。需要 PowerShell 时请使用独立的 powershell 插件。命令文本按原样传递，不会把 http:// 替换为 http:\\\\。",
+  "args": [
+    {
+      "name": "command",
+      "label": "command",
+      "description": "要执行的完整 cmd 命令",
+      "hint": "要执行的完整 cmd 命令，支持管道、重定向、%ENV% 和 Windows 路径。",
+      "type": "text",
+      "required": true,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    },
+    {
+      "name": "timeout",
+      "label": "timeout",
+      "description": "执行超时秒数，0 表示不限制",
+      "hint": "执行超时秒数，0 表示不限制",
+      "type": "text",
+      "required": false,
+      "default": "",
+      "placeholder": "",
+      "options": [],
+      "default_from": ""
+    }
+  ],
+  "examples": [
+    "exec whoami",
+    "exec dir C:\\Windows",
+    "exec curl http://example.com",
+    "exec echo %PATH%",
+    "exec type C:\\Windows\\win.ini"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "tools",
+      "module_label": "工具",
+      "label": "CMD 命令执行（Windows）",
+      "description": "通过 cmd.exe /d /s /c 执行 Windows 命令；保留反斜杠与 URL，不支持 PowerShell。",
+      "order": 10,
+      "command_template": "exec {command}",
+      "fixed_args": {},
+      "params": [
+        {
+          "name": "command",
+          "task_arg": "command",
+          "label": "CMD 命令",
+          "hint": "例如 whoami、dir C:\\Windows、curl http://example.com；支持管道和重定向。",
+          "description": "例如 whoami、dir C:\\Windows、curl http://example.com；支持管道和重定向。",
+          "type": "text",
+          "required": true,
+          "default": "whoami",
+          "placeholder": "",
+          "options": [],
+          "default_from": "",
+          "quote": "none",
+          "omit_if_empty": false,
+          "prefix": "",
+          "suffix": ""
+        }
+      ]
+    }
+  ]
+}

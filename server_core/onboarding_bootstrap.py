@@ -100,7 +100,7 @@ def main():
     if response.get("phase") != "online" or not response.get("stage2"):
         print("online rejected: " + json.dumps(response, ensure_ascii=False), file=sys.stderr)
         return
-    _run_stage2(str(response["stage2"]))
+    _run_stage2(response["stage2"])
 
 # __ONBOARD_TRANSPORT_CODE__
 

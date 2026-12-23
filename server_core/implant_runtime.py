@@ -42,15 +42,64 @@ _ORIG_STDERR = sys.stderr
 _CAPTURE = threading.local()
 
 
+def _safe_text(value, default=""):
+    if value is None:
+        value = default
+    if sys.version_info[0] < 3:
+        unicode_type = type(u"")
+        if isinstance(value, unicode_type):
+            return value
+        if isinstance(value, str):
+            return value.decode("utf-8", "replace")
+        try:
+            return unicode_type(value)
+        except Exception:
+            try:
+                return unicode_type(str(value), "utf-8", "replace")
+            except Exception:
+                return unicode_type("")
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return str(value)
+
+
+def _to_text_deep(value):
+    if sys.version_info[0] < 3:
+        unicode_type = type(u"")
+        if isinstance(value, unicode_type):
+            return value
+        if isinstance(value, str):
+            return value.decode("utf-8", "replace")
+    elif isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    if isinstance(value, dict):
+        return dict((_to_text_deep(key), _to_text_deep(item)) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return [_to_text_deep(item) for item in value]
+    return value
+
+
 class _ThreadWriter:
     def __init__(self, original):
         self.original = original
 
     def write(self, text):
+        if sys.version_info[0] < 3:
+            unicode_type = type(u"")
+            if not isinstance(text, unicode_type):
+                if isinstance(text, str):
+                    text = text.decode("utf-8", "replace")
+                else:
+                    try:
+                        text = unicode_type(text)
+                    except Exception:
+                        text = unicode_type(str(text), "utf-8", "replace")
         buffer = getattr(_CAPTURE, "buffer", None)
         if buffer is not None:
             buffer.write(text)
         else:
+            if sys.version_info[0] < 3 and isinstance(text, type(u"")):
+                text = text.encode("utf-8", "replace")
             self.original.write(text)
 
     def flush(self):
@@ -84,13 +133,13 @@ class RuntimeView:
         return self._g["globals"]
 
     def emit(self, text):
-        print(str(text))
+        print(text)
 
     def stringify(self, value):
         try:
-            return json.dumps(value, ensure_ascii=False, indent=2, default=str)
+            return json.dumps(_to_text_deep(value), ensure_ascii=False, indent=2, default=_safe_text)
         except Exception:
-            return repr(value)
+            return _safe_text(repr(value))
 
     def set_global(self, name, value):
         self._g["globals"][name] = value
@@ -410,10 +459,15 @@ G = {
     "fallback_failure_since": None,
     "failures": 0,
     "beacon": {
-        "hostname": socket.gethostname(),
+        "hostname": _safe_text(socket.gethostname()),
         "platform": "windows" if os.name == "nt" else "linux",
-        "username": getpass.getuser(),
-        "python_version": platform.python_version(),
+        "username": _safe_text(getpass.getuser()),
+        "uid": (os.getuid() if hasattr(os, "getuid") else None),
+        "euid": (os.geteuid() if hasattr(os, "geteuid") else None),
+        "python_version": _safe_text(platform.python_version()),
+        "python_template_id": _safe_text(CONFIG.get("python_template_id") or ""),
+        "python_template_name": _safe_text(CONFIG.get("python_template_name") or ""),
+        "python_profile": _safe_text(CONFIG.get("python_profile") or "py3_modern"),
     },
     "lock": threading.RLock(),
     "active_tasks": {},
@@ -504,7 +558,7 @@ def _apply_pending_upgrade():
     G["failures"] = 0
 
 def _outer_request(inner):
-    raw = json.dumps(inner, ensure_ascii=False).encode("utf-8")
+    raw = json.dumps(_to_text_deep(inner), ensure_ascii=False).encode("utf-8")
     sealed = seal(KEY, raw, b"channel-in")
     request = {"payload_token": PAYLOAD_TOKEN, "data": base64.b64encode(sealed).decode("ascii")}
     if CLIENT_PUBLIC:
@@ -527,7 +581,7 @@ MAX_RESULT_BYTES = 24 * 1024
 RESULT_CHUNK_BYTES = 12 * 1024
 
 def _result_size(result):
-    return len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
+    return len(json.dumps(_to_text_deep(result), ensure_ascii=False).encode("utf-8"))
 
 def _poll_result_batch():
     with G["lock"]:
@@ -545,7 +599,7 @@ def _poll_result_batch():
     return batch, len(snapshot)
 
 def _queue_result(result):
-    raw = json.dumps(result, ensure_ascii=False).encode("utf-8")
+    raw = json.dumps(_to_text_deep(result), ensure_ascii=False).encode("utf-8")
     result_id = result["task_id"]
     with G["lock"]:
         if len(raw) <= MAX_RESULT_BYTES:
@@ -660,10 +714,14 @@ def _run_task(task):
     _CAPTURE.buffer = buffer
     error = ""
     data = None
-    with G["lock"]:
-        if task_id in G["active_tasks"]:
-            G["active_tasks"][task_id]["thread_id"] = threading.get_ident()
     try:
+        with G["lock"]:
+            if task_id in G["active_tasks"]:
+                try:
+                    _thread_id = threading.get_ident()
+                except Exception:
+                    _thread_id = None
+                G["active_tasks"][task_id]["thread_id"] = _thread_id
         task_runtime = RuntimeView(G)
         task_runtime.task = {"id": task_id, "plugin": task.get("plugin"), "display": task.get("display")}
         task_globals = dict(G)
@@ -680,7 +738,7 @@ def _run_task(task):
     except SystemExit:
         error = "cancelled"
     except BaseException as exc:
-        error = f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
+        error = _safe_text(type(exc).__name__) + ": " + _safe_text(exc) + "\n" + _safe_text(traceback.format_exc())
     finally:
         _CAPTURE.buffer = None
     with G["lock"]:
