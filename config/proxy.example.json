@@ -1,0 +1,37 @@
+{
+  "schema": 2,
+  "enabled": false,
+  "socks": {
+    "host": "0.0.0.0",
+    "port": 1080,
+    "public_host": "",
+    "allowlist": ["*"],
+    "auth_required": true,
+    "username": "socks",
+    "password": "",
+    "max_connections": 256,
+    "idle_timeout_seconds": 0
+  },
+  "tunnel": {
+    "host": "0.0.0.0",
+    "port": 1081,
+    "public_host": "",
+    "tls_enabled": false,
+    "allowlist": ["*"],
+    "pool_size_per_beacon": 2,
+    "max_tunnels_per_beacon": 8,
+    "max_streams_per_tunnel": 512,
+    "heartbeat_seconds": 10,
+    "handshake_timeout_seconds": 5,
+    "idle_timeout_seconds": 60
+  },
+  "routing": {
+    "mode": "auto",
+    "default_beacon_id": ""
+  },
+  "limits": {
+    "stream_window_bytes": 2097152,
+    "connection_window_bytes": 8388608,
+    "connect_timeout_seconds": 10
+  }
+}

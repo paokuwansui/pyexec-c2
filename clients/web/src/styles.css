@@ -1053,6 +1053,35 @@ input,select,textarea{font-size:12px}
 .flow-tool-section button{font-family:var(--mono);font-size:9px;padding:6px 10px;border-radius:5px}
 .flow-tool-options{padding-top:4px;border-top:1px dashed #1c3448}
 .flow-toolbar-hint{font-family:var(--mono);font-size:8px;line-height:1.55;color:#7895ac;padding-top:2px}
+.flow-font-section{gap:6px}
+.drawing-font-step{min-width:38px}
+.drawing-font-select{min-width:76px;background:#020810;border:1px solid var(--line);border-radius:5px;color:#cfefff;font-family:var(--mono);font-size:10px;padding:6px 8px;outline:none;cursor:pointer}
+.drawing-font-select:focus{border-color:rgba(76,231,255,.55);box-shadow:0 0 0 1px rgba(76,231,255,.12)}
+.drawing-font-select:disabled{opacity:.45;cursor:not-allowed}
+.drawing-font-select option{background:#06111f;color:#cfefff}
+.drawing-future-font{display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-size:9px;color:#9fd7ee;padding:4px 8px;border:1px solid rgba(76,231,255,.2);border-radius:5px;background:rgba(76,231,255,.04);cursor:pointer;user-select:none}
+.drawing-future-font input{accent-color:#5fe7ff;cursor:pointer;margin:0}
+.flow-font-hint{font-family:var(--mono);font-size:8px;color:#7895ac}
+.drawing-highlight-picker{position:relative;display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-size:9px;color:var(--muted)}
+.drawing-highlight-label{font-family:var(--mono);font-size:9px;color:var(--muted);white-space:nowrap}
+.drawing-highlight-trigger{display:inline-flex;align-items:center;gap:6px;min-width:116px;padding:5px 8px;border:1px solid var(--line);border-radius:5px;background:#020810;color:#cfefff;font-family:var(--mono);font-size:9px;cursor:pointer;white-space:nowrap}
+.drawing-highlight-trigger:hover{border-color:rgba(76,231,255,.55)}
+.drawing-highlight-trigger:disabled{opacity:.45;cursor:not-allowed}
+.drawing-highlight-trigger.colored{font-weight:600}
+.drawing-highlight-swatch{width:14px;height:14px;border-radius:3px;border:1px solid rgba(255,255,255,.28);flex:0 0 auto;background:transparent}
+.drawing-highlight-swatch.none{position:relative;background:transparent;overflow:hidden}
+.drawing-highlight-swatch.none::after{content:'';position:absolute;left:-2px;right:-2px;top:50%;height:2px;background:#ff6b6b;transform:rotate(-42deg)}
+.drawing-highlight-caret{font-size:8px;opacity:.75;margin-left:auto}
+.drawing-highlight-menu{position:absolute;z-index:90;top:calc(100% + 6px);left:0;min-width:178px;max-height:330px;overflow-y:auto;padding:6px;border:1px solid rgba(76,231,255,.4);border-radius:8px;background:#06101a;box-shadow:0 18px 50px rgba(0,0,0,.75),0 0 24px rgba(76,231,255,.08);display:flex;flex-direction:column;gap:4px}
+.drawing-highlight-option{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:1px solid #294b63;border-radius:5px;font-family:var(--mono);font-size:9px;cursor:pointer;text-align:left;color:#cfefff;background:#0a1724}
+.drawing-highlight-option:hover{filter:brightness(1.08)}
+.drawing-highlight-option.active{box-shadow:0 0 0 2px rgba(95,231,255,.55),inset 0 0 0 1px rgba(0,0,0,.35)}
+.drawing-highlight-option.none{background:#0a1724;color:#cfefff;border-color:#294b63}
+.drawing-highlight-option-swatch{width:16px;height:16px;border-radius:3px;border:1px solid rgba(0,0,0,.3);flex:0 0 auto;background:transparent}
+.drawing-highlight-option.none .drawing-highlight-option-swatch{position:relative;overflow:hidden}
+.drawing-highlight-option.none .drawing-highlight-option-swatch::after{content:'';position:absolute;left:-2px;right:-2px;top:50%;height:2px;background:#ff6b6b;transform:rotate(-42deg)}
+.drawing-highlight-option-label{flex:1 1 auto}
+.drawing-highlight-option-check{font-weight:700;font-size:11px}
 .flow-text-modal{max-width:640px}
 .flow-text-editor{width:100%;min-height:150px;resize:vertical;background:#020810;border:1px solid var(--line);border-radius:6px;color:var(--text);font-family:var(--mono);font-size:11px;line-height:1.7;padding:12px;outline:none}
 .flow-text-editor:focus{border-color:rgba(76,231,255,.5)}
@@ -1060,7 +1089,9 @@ input,select,textarea{font-size:12px}
 
 /* Flowchart inline editor and canvas stage */
 .drawing-canvas-stage{position:relative;width:2400px;height:1600px;flex:0 0 auto;background:#000000}
-.flow-inline-editor{position:absolute;z-index:20;resize:none;overflow:hidden;background:rgba(3,10,18,.94);border:2px solid #5fe7ff;border-radius:6px;color:#ff6b6b;font-family:var(--mono);line-height:1.35;padding:6px 8px;outline:none;box-shadow:0 0 0 3px rgba(95,231,255,.12),0 8px 20px rgba(0,0,0,.45)}
+.flow-inline-editor{position:absolute;z-index:20;overflow:auto;white-space:pre-wrap;word-break:break-word;background:rgba(3,10,18,.94);border:2px solid #5fe7ff;border-radius:6px;color:#ff6b6b;font-family:var(--mono);line-height:1.35;padding:6px 8px;outline:none;box-shadow:0 0 0 3px rgba(95,231,255,.12),0 8px 20px rgba(0,0,0,.45)}
+.flow-inline-editor:empty::before{content:attr(data-placeholder);color:#6e8aa0;pointer-events:none}
+.flow-inline-editor span[data-flow-run]{white-space:pre-wrap}
 .flow-inline-editor::placeholder{color:#6e8aa0}
 .flow-inline-editor.edge-label{background:#050b12;border-color:#5fe7ff;padding:4px 8px;border-radius:5px}
 

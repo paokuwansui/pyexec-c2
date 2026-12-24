@@ -4238,6 +4238,39 @@ const FLOW_SHAPE_TOOLS = [
   ['node_parallelogram', '输入/输出'],
   ['node_hexagon', '网络节点'],
 ]
+const FLOW_FONT_MIN = 10
+const FLOW_FONT_MAX = 120
+const FLOW_FONT_STEP = 2
+const FLOW_TEXT_FONT_SIZE = 24
+const FLOW_EDGE_FONT_SIZE = 14
+const FLOW_FONT_OPTIONS = [10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 36, 40, 48, 56, 64, 72, 80, 96, 120]
+const FLOW_HIGHLIGHT_PRESETS = [
+  { value: '', label: '无高亮' },
+  { value: '#ffe066', label: '黄色高亮' },
+  { value: '#86efac', label: '荧光绿高亮' },
+  { value: '#67e8f9', label: '青色高亮' },
+  { value: '#93c5fd', label: '蓝色高亮' },
+  { value: '#f9a8d4', label: '粉色高亮' },
+  { value: '#fdba74', label: '橙色高亮' },
+  { value: '#c4b5fd', label: '紫色高亮' },
+  { value: '#fca5a5', label: '红色高亮' },
+]
+const FLOW_HIGHLIGHT_ALIASES = {
+  '#ffd54f': '#ffe066',
+  '#ffff00': '#ffe066',
+  '#ffeb3b': '#ffe066',
+}
+const flowNormalizeHighlight = (value) => {
+  const low = String(value || '').trim().toLowerCase()
+  if (!low) return ''
+  if (FLOW_HIGHLIGHT_PRESETS.some(item => item.value === low)) return low
+  return FLOW_HIGHLIGHT_ALIASES[low] || ''
+}
+const clampFlowFontSize = (value, fallback = FLOW_TEXT_FONT_SIZE) => {
+  const parsed = Math.round(Number(value))
+  if (!Number.isFinite(parsed)) return fallback
+  return Math.max(FLOW_FONT_MIN, Math.min(FLOW_FONT_MAX, parsed))
+}
 const FLOW_SHAPES = {
   node_rect: { w: 192, h: 96, label: '流程', fontSize: 18 },
   node_roundrect: { w: 192, h: 96, label: '步骤', fontSize: 18 },
@@ -4274,6 +4307,8 @@ const createFlowScene = (width = FLOW_CANVAS_W, height = FLOW_CANVAS_H) => ({
   nodes: [],
   edges: [],
   strokes: [],
+  futureTextFontSize: FLOW_TEXT_FONT_SIZE,
+  futureTextFontEnabled: false,
   baseImage: '',
   baseImageX: 0,
   baseImageY: 0,
@@ -4297,7 +4332,9 @@ const normalizeFlowScene = (raw) => {
       h: Math.max(24, Number(node.h) || 96),
       text: String(node.text ?? ''),
       color: node.color || DRAWING_DEFAULT_COLOR,
-      fontSize: Number(node.fontSize) || 18,
+      fontSize: clampFlowFontSize(node.fontSize, node.type === 'text' ? FLOW_TEXT_FONT_SIZE : 18),
+      textColor: flowSafeColor(node.textColor, '') || undefined,
+      richText: Array.isArray(node.richText) ? (flowCompactRichText(node.richText, String(node.text ?? '')) || undefined) : undefined,
     })) : [],
     edges: Array.isArray(scene.edges) ? scene.edges.filter(edge => edge && typeof edge === 'object' && edge.id && edge.from && edge.to).map(edge => ({
       ...edge,
@@ -4306,6 +4343,9 @@ const normalizeFlowScene = (raw) => {
       to: String(edge.to),
       label: String(edge.label ?? ''),
       color: edge.color || DRAWING_DEFAULT_COLOR,
+      fontSize: clampFlowFontSize(edge.fontSize, FLOW_EDGE_FONT_SIZE),
+      textColor: flowSafeColor(edge.textColor, '') || undefined,
+      richText: Array.isArray(edge.richText) ? (flowCompactRichText(edge.richText, String(edge.label ?? '')) || undefined) : undefined,
     })) : [],
     strokes: Array.isArray(scene.strokes) ? scene.strokes.filter(stroke => stroke && Array.isArray(stroke.points)).map(stroke => ({
       ...stroke,
@@ -4313,6 +4353,8 @@ const normalizeFlowScene = (raw) => {
       width: Math.max(1, Number(stroke.width) || 4),
       points: stroke.points.filter(pt => Array.isArray(pt) && pt.length >= 2).map(pt => [Number(pt[0]) || 0, Number(pt[1]) || 0]),
     })) : [],
+    futureTextFontSize: clampFlowFontSize(scene.futureTextFontSize, FLOW_TEXT_FONT_SIZE),
+    futureTextFontEnabled: scene.futureTextFontEnabled === true,
     baseImage: typeof scene.baseImage === 'string' ? scene.baseImage : '',
     baseImageX: Number.isFinite(Number(scene.baseImageX)) ? Number(scene.baseImageX) : 0,
     baseImageY: Number.isFinite(Number(scene.baseImageY)) ? Number(scene.baseImageY) : 0,
@@ -4493,6 +4535,400 @@ const flowWrapText = (ctx, text, maxWidth) => {
   return lines.length ? lines : ['']
 }
 
+const flowSafeColor = (value, fallback = '') => {
+  const text = String(value || '').trim()
+  if (/^#[0-9a-fA-F]{3,8}$/.test(text)) return text
+  if (/^rgba?\([0-9.,%\s]+\)$/.test(text)) return text
+  return fallback
+}
+
+const flowEscapeHtml = (value) => String(value ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;')
+
+const flowNormalizeRuns = (runs, fallbackText = '') => {
+  const source = Array.isArray(runs) ? runs : []
+  const out = []
+  for (const raw of source) {
+    if (!raw || typeof raw !== 'object') continue
+    let text = String(raw.text ?? '')
+    if (!text) continue
+    text = text.replace(/\u00a0/g, ' ')
+    const item = { text }
+    if (raw.fontSize !== undefined && raw.fontSize !== null && Number.isFinite(Number(raw.fontSize))) {
+      item.fontSize = clampFlowFontSize(raw.fontSize, FLOW_TEXT_FONT_SIZE)
+    }
+    const color = flowSafeColor(raw.color, '')
+    if (color) item.color = color
+    const background = flowNormalizeHighlight(raw.background)
+    if (background) item.background = background
+    const prev = out[out.length - 1]
+    if (prev && prev.fontSize === item.fontSize && prev.color === item.color && prev.background === item.background) {
+      prev.text += item.text
+    } else {
+      out.push(item)
+    }
+  }
+  if (!out.length && fallbackText) return [{ text: String(fallbackText).replace(/\u00a0/g, ' ') }]
+  return out
+}
+
+const flowRunsPlainText = (runs) => (Array.isArray(runs) ? runs : []).map(run => String(run?.text ?? '')).join('')
+
+const flowRunsHaveStyles = (runs) => (Array.isArray(runs) ? runs : []).some(run => (
+  run && (run.fontSize !== undefined || run.color || run.background)
+))
+
+const flowCompactRichText = (runs, plainText) => {
+  const normalized = flowNormalizeRuns(runs, plainText)
+  return flowRunsHaveStyles(normalized) ? normalized : null
+}
+
+const flowCommonHighlight = (runs) => {
+  const normalized = flowNormalizeRuns(runs).filter(run => run.text)
+  if (!normalized.length) return ''
+  const first = flowNormalizeHighlight(normalized[0].background)
+  return normalized.every(run => flowNormalizeHighlight(run.background) === first) ? first : ''
+}
+
+const flowNodeRuns = (node) => {
+  if (node && Array.isArray(node.richText) && node.richText.length) return flowNormalizeRuns(node.richText, node.text || '')
+  return flowNormalizeRuns([], node?.text || '')
+}
+
+const flowEdgeRuns = (edge) => {
+  if (edge && Array.isArray(edge.richText) && edge.richText.length) return flowNormalizeRuns(edge.richText, edge.label || '')
+  return flowNormalizeRuns([], edge?.label || '')
+}
+
+const flowRunsHtml = (runs, base = {}) => {
+  const baseSize = clampFlowFontSize(base.fontSize, FLOW_TEXT_FONT_SIZE)
+  const baseColor = flowSafeColor(base.color, DRAWING_DEFAULT_COLOR)
+  return flowNormalizeRuns(runs).map(run => {
+    const size = run.fontSize !== undefined ? clampFlowFontSize(run.fontSize, baseSize) : baseSize
+    const color = flowSafeColor(run.color, baseColor)
+    const background = flowNormalizeHighlight(run.background)
+    const style = `font-size:${size}px;color:${color};${background ? `background:${background};border-radius:2px;` : ''}`
+    return `<span data-flow-run="1" data-flow-size="${size}" data-flow-color="${flowEscapeHtml(color)}" data-flow-bg="${flowEscapeHtml(background)}" style="${flowEscapeHtml(style)}">${flowEscapeHtml(run.text)}</span>`
+  }).join('')
+}
+
+const flowParseEditorRuns = (editor) => {
+  if (!editor) return []
+  const out = []
+  const push = (text, style) => {
+    if (!text) return
+    const value = String(text).replace(/\u00a0/g, ' ')
+    if (!value) return
+    const item = { text: value }
+    if (style.fontSize !== undefined && style.fontSize !== null && style.fontSize !== '') item.fontSize = clampFlowFontSize(style.fontSize, FLOW_TEXT_FONT_SIZE)
+    const color = flowSafeColor(style.color, '')
+    if (color) item.color = color
+    const background = flowNormalizeHighlight(style.background)
+    if (background) item.background = background
+    const prev = out[out.length - 1]
+    if (prev && prev.fontSize === item.fontSize && prev.color === item.color && prev.background === item.background) prev.text += item.text
+    else out.push(item)
+  }
+  const walk = (node, style) => {
+    if (!node) return
+    if (node.nodeType === 3) { push(node.nodeValue || '', style); return }
+    if (node.nodeType !== 1) return
+    const tag = String(node.tagName || '').toLowerCase()
+    if (tag === 'br') { push('\n', style); return }
+    if (tag === 'div' || tag === 'p' || tag === 'li') {
+      if (out.length && !flowRunsPlainText(out).endsWith('\n')) push('\n', style)
+    }
+    let nextStyle = style
+    if (node.hasAttribute && node.hasAttribute('data-flow-run')) {
+      nextStyle = {
+        fontSize: node.getAttribute('data-flow-size'),
+        color: node.getAttribute('data-flow-color'),
+        background: node.getAttribute('data-flow-bg'),
+      }
+    }
+    for (const child of Array.from(node.childNodes || [])) walk(child, nextStyle)
+  }
+  walk(editor, {})
+  return flowNormalizeRuns(out, '')
+}
+
+const flowSelectionOffsets = (editor) => {
+  if (!editor) return null
+  const selection = window.getSelection()
+  if (!selection || !selection.rangeCount) return null
+  const range = selection.getRangeAt(0)
+  if (!editor.contains(range.startContainer) || !editor.contains(range.endContainer)) return null
+  const pre = document.createRange()
+  pre.selectNodeContents(editor)
+  pre.setEnd(range.startContainer, range.startOffset)
+  const start = pre.toString().length
+  pre.setEnd(range.endContainer, range.endOffset)
+  const end = pre.toString().length
+  return { start: Math.min(start, end), end: Math.max(start, end) }
+}
+
+const flowSetSelectionOffsets = (editor, start, end) => {
+  if (!editor) return
+  const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT)
+  let position = 0
+  let startNode = null
+  let startOffset = 0
+  let endNode = null
+  let endOffset = 0
+  let lastText = null
+  let node = walker.nextNode()
+  while (node) {
+    const length = (node.nodeValue || '').length
+    if (!startNode && start <= position + length) {
+      startNode = node
+      startOffset = Math.max(0, start - position)
+    }
+    if (!endNode && end <= position + length) {
+      endNode = node
+      endOffset = Math.max(0, end - position)
+    }
+    position += length
+    lastText = node
+    node = walker.nextNode()
+  }
+  const fallbackNode = lastText || editor
+  const fallbackOffset = lastText ? (lastText.nodeValue || '').length : 0
+  const range = document.createRange()
+  range.setStart(startNode || fallbackNode, startNode ? startOffset : fallbackOffset)
+  range.setEnd(endNode || fallbackNode, endNode ? endOffset : fallbackOffset)
+  const selection = window.getSelection()
+  if (!selection) return
+  selection.removeAllRanges()
+  selection.addRange(range)
+}
+
+const flowRunAtOffset = (runs, offset, base = {}) => {
+  const normalized = flowNormalizeRuns(runs)
+  const baseSize = clampFlowFontSize(base.fontSize, FLOW_TEXT_FONT_SIZE)
+  const baseColor = flowSafeColor(base.color, DRAWING_DEFAULT_COLOR)
+  if (!normalized.length) return { fontSize: baseSize, color: baseColor, background: '' }
+  const total = flowRunsPlainText(normalized).length
+  const target = Math.max(0, Math.min(Number(offset) || 0, Math.max(0, total - 1)))
+  let cursor = 0
+  for (const run of normalized) {
+    const length = run.text.length
+    if (target < cursor + length || cursor + length === total) {
+      return {
+        fontSize: run.fontSize !== undefined ? clampFlowFontSize(run.fontSize, baseSize) : baseSize,
+        color: flowSafeColor(run.color, baseColor),
+        background: flowNormalizeHighlight(run.background),
+      }
+    }
+    cursor += length
+  }
+  return { fontSize: baseSize, color: baseColor, background: '' }
+}
+
+const flowRunsTextSlice = (runs, start, end) => {
+  const normalized = flowNormalizeRuns(runs)
+  const from = Math.max(0, Number(start) || 0)
+  const to = Math.max(from, Number(end) || 0)
+  let cursor = 0
+  let out = ''
+  for (const run of normalized) {
+    const text = String(run.text || '')
+    const runStart = cursor
+    const runEnd = cursor + text.length
+    cursor = runEnd
+    if (runEnd <= from) continue
+    if (runStart >= to) break
+    out += text.slice(Math.max(0, from - runStart), Math.min(text.length, to - runStart))
+  }
+  return out
+}
+
+const flowBuildSelectionInfo = (runs, selection, base = {}) => {
+  const normalized = flowNormalizeRuns(runs)
+  const total = flowRunsPlainText(normalized).length
+  const start = Math.max(0, Math.min(Number(selection?.start) || 0, total))
+  const end = Math.max(start, Math.min(Number(selection?.end) || start, total))
+  const style = flowRunAtOffset(normalized, start, base)
+  return {
+    start,
+    end,
+    length: end - start,
+    text: flowRunsTextSlice(normalized, start, end),
+    fontSize: style.fontSize,
+    color: style.color,
+    background: style.background,
+  }
+}
+
+const flowInsertTextAtSelection = (editor, text) => {
+  if (!editor) return
+  const selection = window.getSelection()
+  if (!selection || !selection.rangeCount) return
+  const range = selection.getRangeAt(0)
+  if (!editor.contains(range.commonAncestorContainer)) return
+  range.deleteContents()
+  const node = document.createTextNode(String(text || ''))
+  range.insertNode(node)
+  range.setStartAfter(node)
+  range.collapse(true)
+  selection.removeAllRanges()
+  selection.addRange(range)
+}
+
+const flowColorInputValue = (value, fallback = '#ff3b3b') => {
+  const text = String(value || '').trim()
+  if (/^#[0-9a-fA-F]{6}$/.test(text)) return text.toLowerCase()
+  if (/^#[0-9a-fA-F]{3}$/.test(text)) return ('#' + text.slice(1).split('').map(ch => ch + ch).join('')).toLowerCase()
+  return fallback
+}
+
+const flowApplyRunsStyle = (runs, start, end, patch, whole = false) => {
+  const normalized = flowNormalizeRuns(runs)
+  const applyPatch = (run) => {
+    const next = { ...run }
+    for (const key of ['fontSize', 'color', 'background']) {
+      if (!Object.prototype.hasOwnProperty.call(patch, key)) continue
+      const value = patch[key]
+      if (key === 'background') {
+        const normalized = flowNormalizeHighlight(value)
+        if (normalized) next.background = normalized
+        else delete next.background
+      } else if (value === null || value === undefined || value === '') {
+        delete next[key]
+      } else if (key === 'fontSize') {
+        next.fontSize = clampFlowFontSize(value, next.fontSize || FLOW_TEXT_FONT_SIZE)
+      } else {
+        next[key] = flowSafeColor(value, '')
+      }
+    }
+    return next
+  }
+  if (!normalized.length) return []
+  if (whole) return flowNormalizeRuns(normalized.map(applyPatch))
+  const from = Math.max(0, Math.min(Number(start) || 0, flowRunsPlainText(normalized).length))
+  const to = Math.max(from, Math.min(Number(end) || 0, flowRunsPlainText(normalized).length))
+  if (to <= from) return normalized
+  const out = []
+  let cursor = 0
+  for (const run of normalized) {
+    const length = run.text.length
+    const runStart = cursor
+    const runEnd = cursor + length
+    cursor = runEnd
+    if (runEnd <= from || runStart >= to) { out.push(run); continue }
+    const localStart = Math.max(0, from - runStart)
+    const localEnd = Math.min(length, to - runStart)
+    if (localStart > 0) out.push({ ...run, text: run.text.slice(0, localStart) })
+    out.push(applyPatch({ ...run, text: run.text.slice(localStart, localEnd) }))
+    if (localEnd < length) out.push({ ...run, text: run.text.slice(localEnd) })
+  }
+  return flowNormalizeRuns(out)
+}
+
+const flowLayoutRichText = (ctx, runs, options = {}) => {
+  const baseFontSize = clampFlowFontSize(options.baseFontSize, FLOW_TEXT_FONT_SIZE)
+  const baseColor = flowSafeColor(options.baseColor, DRAWING_DEFAULT_COLOR)
+  const wrap = Boolean(options.wrap)
+  const maxWidth = Number(options.maxWidth) || Infinity
+  const normalized = flowNormalizeRuns(runs)
+  const items = normalized.length ? normalized : [{ text: '' }]
+  const lines = []
+  const newLine = () => ({ segments: [], width: 0, fontSize: baseFontSize, height: baseFontSize * (wrap ? 1.25 : 1.35) })
+  let current = newLine()
+  lines.push(current)
+  const pushSegment = (line, text, style, width) => {
+    if (!text) return
+    const last = line.segments[line.segments.length - 1]
+    if (last && last.fontSize === style.fontSize && last.color === style.color && last.background === style.background) {
+      last.text += text
+      last.width += width
+    } else {
+      line.segments.push({ text, fontSize: style.fontSize, color: style.color, background: style.background, width })
+    }
+    line.width += width
+    line.fontSize = Math.max(line.fontSize, style.fontSize)
+  }
+  for (const run of items) {
+    const style = {
+      fontSize: run.fontSize !== undefined ? clampFlowFontSize(run.fontSize, baseFontSize) : baseFontSize,
+      color: flowSafeColor(run.color, baseColor),
+      background: flowNormalizeHighlight(run.background),
+    }
+    const paragraphs = String(run.text ?? '').split('\n')
+    paragraphs.forEach((paragraph, index) => {
+      if (index > 0) {
+        current = newLine()
+        lines.push(current)
+      }
+      if (!paragraph) return
+      ctx.font = `${style.fontSize}px sans-serif`
+      if (!wrap) {
+        pushSegment(current, paragraph, style, ctx.measureText(paragraph).width)
+        return
+      }
+      let chunk = ''
+      let chunkWidth = 0
+      for (const char of paragraph) {
+        const width = ctx.measureText(char).width
+        if (maxWidth !== Infinity && current.width + chunkWidth + width > maxWidth && current.width + chunkWidth > 0) {
+          pushSegment(current, chunk, style, chunkWidth)
+          chunk = ''
+          chunkWidth = 0
+          current = newLine()
+          lines.push(current)
+        }
+        chunk += char
+        chunkWidth += width
+      }
+      if (chunk) pushSegment(current, chunk, style, chunkWidth)
+    })
+  }
+  const factor = wrap ? 1.25 : 1.35
+  let height = 0
+  for (const line of lines) {
+    line.fontSize = Math.max(line.fontSize, 1)
+    line.height = line.fontSize * factor
+    height += line.height
+  }
+  return { lines, width: Math.max(0, ...lines.map(line => line.width)), height }
+}
+
+const flowDrawRichText = (ctx, layout, options = {}) => {
+  if (!layout || !layout.lines) return
+  const centerX = Number(options.centerX) || 0
+  const startY = Number(options.startY) || 0
+  const align = options.align || 'left'
+  let lineTop = startY
+  for (const line of layout.lines) {
+    const startX = align === 'center' ? centerX - line.width / 2 : centerX
+    const baselineY = lineTop + line.height / 2
+    let cursorX = startX
+    ctx.save()
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    for (const segment of line.segments) {
+      if (segment.background) {
+        const highlightHeight = Math.max(segment.fontSize * 1.22, segment.fontSize + 4)
+        ctx.fillStyle = segment.background
+        ctx.fillRect(cursorX, baselineY - highlightHeight / 2, segment.width, highlightHeight)
+      }
+      cursorX += segment.width
+    }
+    cursorX = startX
+    for (const segment of line.segments) {
+      ctx.font = `${segment.fontSize}px sans-serif`
+      ctx.fillStyle = segment.color
+      ctx.fillText(segment.text, cursorX, baselineY)
+      cursorX += segment.width
+    }
+    ctx.restore()
+    lineTop += line.height
+  }
+}
+
 function DrawingWorkspace() {
   const [confirm, confirmModal] = useConfirm()
   const [items, setItems] = useState([])
@@ -4501,7 +4937,10 @@ function DrawingWorkspace() {
   const [tool, setTool] = useState('select')
   const [color, setColor] = useState(DRAWING_DEFAULT_COLOR)
   const [brush, setBrush] = useState(4)
-  const [fontSize, setFontSize] = useState(24)
+  const [fontSize, setFontSize] = useState(FLOW_TEXT_FONT_SIZE)
+  const [futureFontSize, setFutureFontSize] = useState(FLOW_TEXT_FONT_SIZE)
+  const [applyFutureFont, setApplyFutureFont] = useState(false)
+  const [, forceFontUi] = useState(0)
   const [nodeText, setNodeText] = useState('')
   const [edgeLabel, setEdgeLabel] = useState('')
   const [dirty, setDirty] = useState(false)
@@ -4511,12 +4950,19 @@ function DrawingWorkspace() {
   const [selection, setSelection] = useState(null)
   const [edgeStartId, setEdgeStartId] = useState('')
   const [inlineEdit, setInlineEdit] = useState(null)
+  const [inlineSelectionInfo, setInlineSelectionInfo] = useState(null)
+  const [highlightMenuOpen, setHighlightMenuOpen] = useState(false)
   const [zoom, setZoom] = useState(1)
   const [canvasSize, setCanvasSize] = useState({ w: FLOW_CANVAS_W, h: FLOW_CANVAS_H })
   const [, setHistoryTick] = useState(0)
   const canvasRef = useRef(null)
   const inlineEditorRef = useRef(null)
   const inlineCancelRef = useRef(false)
+  const inlineRunsRef = useRef([])
+  const inlineSelectionRef = useRef({ start: 0, end: 0 })
+  const toolbarInteractionRef = useRef(false)
+  const toolbarTimerRef = useRef(null)
+  const highlightMenuRef = useRef(null)
   const toolRef = useRef('select')
   const canvasWrapRef = useRef(null)
   const selectedIdRef = useRef('')
@@ -4638,30 +5084,32 @@ function DrawingWorkspace() {
       edgeGeometry.set(edge.id, geometry)
       const edgeColor = edge.color || DRAWING_DEFAULT_COLOR
       drawArrowPolyline(geometry.points, edgeColor, 2.6)
-      if (edge.label) {
+      const edgeRuns = flowEdgeRuns(edge)
+      if (flowRunsPlainText(edgeRuns).trim()) {
         const mid = flowPolylineMidpoint(geometry.points)
+        const edgeFontSize = clampFlowFontSize(edge.fontSize, FLOW_EDGE_FONT_SIZE)
+        const edgeTextColor = edge.textColor || edgeColor
+        const layout = flowLayoutRichText(ctx, edgeRuns, { wrap: false, baseFontSize: edgeFontSize, baseColor: edgeTextColor })
+        const boxHeight = Math.max(20, layout.height + 4)
+        const textWidth = layout.width
         ctx.save()
-        ctx.font = '14px sans-serif'
-        ctx.textAlign = 'center'
-        ctx.textBaseline = 'middle'
-        const textWidth = ctx.measureText(edge.label).width
         ctx.fillStyle = '#050b12'
-        ctx.fillRect(mid.x - textWidth / 2 - 6, mid.y - 11, textWidth + 12, 22)
-        ctx.fillStyle = edgeColor
-        ctx.fillText(edge.label, mid.x, mid.y)
+        ctx.fillRect(mid.x - textWidth / 2 - 6, mid.y - boxHeight / 2, textWidth + 12, boxHeight)
+        flowDrawRichText(ctx, layout, { centerX: mid.x, startY: mid.y - layout.height / 2, align: 'center' })
         ctx.restore()
       }
     }
     for (const node of scene.nodes) {
       const nodeColor = node.color || DRAWING_DEFAULT_COLOR
-      const nodeFontSize = Number(node.fontSize) || 18
+      const nodeFontSize = clampFlowFontSize(node.fontSize, node.type === 'text' ? FLOW_TEXT_FONT_SIZE : 18)
       if (node.type === 'text') {
         ctx.save()
-        ctx.fillStyle = nodeColor
-        ctx.font = `${nodeFontSize}px sans-serif`
-        ctx.textAlign = 'left'
-        ctx.textBaseline = 'top'
-        String(node.text || '').split('\n').forEach((line, index) => ctx.fillText(line, node.x, node.y + index * nodeFontSize * 1.35))
+        const layout = flowLayoutRichText(ctx, flowNodeRuns(node), {
+          wrap: false,
+          baseFontSize: nodeFontSize,
+          baseColor: node.textColor || nodeColor,
+        })
+        flowDrawRichText(ctx, layout, { centerX: node.x, startY: node.y, align: 'left' })
         ctx.restore()
         continue
       }
@@ -4679,14 +5127,17 @@ function DrawingWorkspace() {
         ctx.ellipse(node.x + node.w / 2, node.y + ry, node.w / 2, ry, 0, 0, Math.PI * 2)
         ctx.stroke()
       }
-      ctx.fillStyle = nodeColor
-      ctx.font = `${nodeFontSize}px sans-serif`
-      ctx.textAlign = 'center'
-      ctx.textBaseline = 'middle'
-      const lines = flowWrapText(ctx, String(node.text || ''), Math.max(30, node.w - 26))
-      const lineHeight = nodeFontSize * 1.25
-      const startY = node.y + node.h / 2 - ((lines.length - 1) * lineHeight) / 2
-      lines.forEach((line, index) => ctx.fillText(line, node.x + node.w / 2, startY + index * lineHeight))
+      const layout = flowLayoutRichText(ctx, flowNodeRuns(node), {
+        wrap: true,
+        maxWidth: Math.max(30, node.w - 26),
+        baseFontSize: nodeFontSize,
+        baseColor: node.textColor || nodeColor,
+      })
+      flowDrawRichText(ctx, layout, {
+        centerX: node.x + node.w / 2,
+        startY: node.y + node.h / 2 - layout.height / 2,
+        align: 'center',
+      })
       ctx.restore()
     }
     const drawStroke = (stroke) => {
@@ -4910,6 +5361,25 @@ function DrawingWorkspace() {
     }
   }, [])
 
+  const syncFutureFontFromScene = useCallback((scene) => {
+    setFutureFontSize(clampFlowFontSize(scene?.futureTextFontSize, FLOW_TEXT_FONT_SIZE))
+    setApplyFutureFont(scene?.futureTextFontEnabled === true)
+  }, [])
+
+  const measureFlowTextNode = useCallback((node) => {
+    if (!node || node.type !== 'text') return
+    const ctx = canvasRef.current?.getContext('2d')
+    if (!ctx) return
+    const size = clampFlowFontSize(node.fontSize, FLOW_TEXT_FONT_SIZE)
+    const layout = flowLayoutRichText(ctx, flowNodeRuns(node), {
+      wrap: false,
+      baseFontSize: size,
+      baseColor: node.textColor || node.color || DRAWING_DEFAULT_COLOR,
+    })
+    node.w = Math.ceil(Math.max(40, layout.width)) + 8
+    node.h = Math.ceil(layout.height) + 4
+  }, [])
+
   const ensureCanvasArea = useCallback((minX, minY, maxX, maxY) => {
     const size = canvasSizeRef.current
     let addLeft = 0
@@ -4970,6 +5440,7 @@ function DrawingWorkspace() {
     let parsed
     try { parsed = JSON.parse(raw) } catch { return }
     sceneRef.current = normalizeFlowScene(parsed)
+    syncFutureFontFromScene(sceneRef.current)
     const nextCanvas = { ...sceneRef.current.canvas }
     canvasSizeRef.current = nextCanvas
     gridCanvasRef.current = null
@@ -4995,7 +5466,7 @@ function DrawingWorkspace() {
       image.src = baseImage
     }
     renderScene()
-  }, [renderScene])
+  }, [renderScene, syncFutureFontFromScene])
 
   const undo = useCallback(() => {
     const history = historyRef.current
@@ -5031,6 +5502,286 @@ function DrawingWorkspace() {
     setSelection(next)
     renderScene()
   }, [renderScene])
+
+  const flowFontTarget = useCallback(() => {
+    const selected = selectionRef.current
+    if (!selected) return null
+    const scene = sceneRef.current
+    if (selected.type === 'node') {
+      const node = scene.nodes.find(item => item.id === selected.id)
+      if (!node) return null
+      return {
+        type: 'node',
+        item: node,
+        size: clampFlowFontSize(node.fontSize, node.type === 'text' ? FLOW_TEXT_FONT_SIZE : 18),
+        label: node.type === 'text' ? '文字' : '节点文字',
+      }
+    }
+    if (selected.type === 'edge') {
+      const edge = scene.edges.find(item => item.id === selected.id)
+      if (!edge) return null
+      return {
+        type: 'edge',
+        item: edge,
+        size: clampFlowFontSize(edge.fontSize, FLOW_EDGE_FONT_SIZE),
+        label: '连线标签',
+      }
+    }
+    return null
+  }, [])
+
+  const inlineBaseStyle = (edit = inlineEdit) => ({
+    fontSize: clampFlowFontSize(edit?.fontSize, FLOW_TEXT_FONT_SIZE),
+    color: flowSafeColor(edit?.textColor, flowSafeColor(edit?.color, DRAWING_DEFAULT_COLOR)),
+  })
+
+  const captureInlineEditorRuns = () => {
+    const editor = inlineEditorRef.current
+    if (!editor) return inlineRunsRef.current
+    const runs = flowParseEditorRuns(editor)
+    inlineRunsRef.current = runs
+    return runs
+  }
+
+  const updateInlineSelectionInfo = (runs = inlineRunsRef.current, selection = inlineSelectionRef.current, edit = inlineEdit) => {
+    if (!edit) {
+      setInlineSelectionInfo(null)
+      return null
+    }
+    const info = flowBuildSelectionInfo(runs, selection, inlineBaseStyle(edit))
+    setInlineSelectionInfo(prev => (
+      prev && prev.start === info.start && prev.end === info.end && prev.length === info.length &&
+      prev.text === info.text && prev.fontSize === info.fontSize && prev.color === info.color && prev.background === info.background
+        ? prev
+        : info
+    ))
+    return info
+  }
+
+  const captureInlineSelection = () => {
+    const editor = inlineEditorRef.current
+    if (!editor) return inlineSelectionRef.current
+    const selection = flowSelectionOffsets(editor) || inlineSelectionRef.current
+    inlineSelectionRef.current = selection
+    updateInlineSelectionInfo(inlineRunsRef.current, selection)
+    return selection
+  }
+
+  const refreshInlineEditorRuns = (runs, selection, patch = {}) => {
+    if (!inlineEdit) return
+    const nextEdit = { ...inlineEdit, ...patch }
+    const base = inlineBaseStyle(nextEdit)
+    const normalized = flowNormalizeRuns(runs)
+    const nextSelection = selection ? { start: selection.start, end: selection.end } : inlineSelectionRef.current
+    inlineRunsRef.current = normalized
+    inlineSelectionRef.current = nextSelection
+    setInlineSelectionInfo(flowBuildSelectionInfo(normalized, nextSelection, base))
+    setInlineEdit(prev => prev ? {
+      ...prev,
+      ...patch,
+      html: flowRunsHtml(normalized, base),
+      version: (prev.version || 0) + 1,
+      restoreSelection: { ...nextSelection },
+      selectAll: false,
+    } : prev)
+  }
+
+  const changeFlowFontSize = useCallback((rawSize) => {
+    const target = flowFontTarget()
+    const edit = inlineEdit
+    const inlineRange = inlineSelectionRef.current || { start: 0, end: 0 }
+    const partialInline = Boolean(edit && inlineRange.end > inlineRange.start)
+    let current = target?.size
+    if (edit) {
+      const base = inlineBaseStyle(edit)
+      current = partialInline
+        ? flowBuildSelectionInfo(inlineRunsRef.current, inlineRange, base).fontSize
+        : base.fontSize
+    } else if (current === undefined) {
+      current = applyFutureFont ? futureFontSize : clampFlowFontSize(fontSize, FLOW_TEXT_FONT_SIZE)
+    }
+    if (!edit && !target && !applyFutureFont && tool !== 'text') return
+    const nextSize = clampFlowFontSize(rawSize, current)
+    if (edit) {
+      const runs = captureInlineEditorRuns()
+      const whole = !partialInline
+      const nextRuns = flowApplyRunsStyle(runs, inlineRange.start, inlineRange.end, { fontSize: nextSize }, whole)
+      refreshInlineEditorRuns(nextRuns, inlineRange, whole ? { fontSize: nextSize } : {})
+      if (applyFutureFont) {
+        const scene = sceneRef.current
+        scene.futureTextFontSize = nextSize
+        scene.futureTextFontEnabled = true
+        setFutureFontSize(nextSize)
+        forceFontUi(value => value + 1)
+      }
+      return
+    }
+    const scene = sceneRef.current
+    const targetNeedsUpdate = Boolean(target && target.size !== nextSize)
+    const futureNeedsUpdate = Boolean(applyFutureFont && (
+      futureFontSize !== nextSize ||
+      scene.futureTextFontSize !== nextSize ||
+      scene.futureTextFontEnabled !== true
+    ))
+    if (targetNeedsUpdate || futureNeedsUpdate) pushHistory()
+    if (targetNeedsUpdate) {
+      const previousSize = target.size
+      target.item.fontSize = nextSize
+      if (Array.isArray(target.item.richText)) {
+        const ratio = previousSize > 0 ? nextSize / previousSize : 1
+        target.item.richText = flowNormalizeRuns(target.item.richText.map(run => (
+          run.fontSize !== undefined ? { ...run, fontSize: clampFlowFontSize(run.fontSize * ratio, nextSize) } : run
+        )), target.type === 'node' ? target.item.text : target.item.label)
+        if (!flowRunsHaveStyles(target.item.richText)) delete target.item.richText
+      }
+      if (target.type === 'node' && target.item.type === 'text') measureFlowTextNode(target.item)
+    }
+    if (applyFutureFont) {
+      scene.futureTextFontSize = nextSize
+      scene.futureTextFontEnabled = true
+      setFutureFontSize(nextSize)
+    } else if (!target && tool === 'text') {
+      setFontSize(nextSize)
+    }
+    if (targetNeedsUpdate || futureNeedsUpdate) {
+      markDirty()
+      renderScene()
+      forceFontUi(value => value + 1)
+    }
+  }, [applyFutureFont, flowFontTarget, fontSize, futureFontSize, inlineEdit, markDirty, measureFlowTextNode, pushHistory, renderScene, tool])
+
+  const adjustFlowFontSize = useCallback((delta) => {
+    const target = flowFontTarget()
+    const edit = inlineEdit
+    const selection = inlineSelectionRef.current || { start: 0, end: 0 }
+    let current
+    if (edit) {
+      const base = inlineBaseStyle(edit)
+      current = selection.end > selection.start
+        ? flowBuildSelectionInfo(inlineRunsRef.current, selection, base).fontSize
+        : base.fontSize
+    } else {
+      current = target?.size ?? (applyFutureFont ? futureFontSize : clampFlowFontSize(fontSize, FLOW_TEXT_FONT_SIZE))
+    }
+    changeFlowFontSize(current + delta)
+  }, [applyFutureFont, changeFlowFontSize, flowFontTarget, fontSize, futureFontSize, inlineEdit])
+
+  const changeFlowTextColor = useCallback((rawColor) => {
+    const color = rawColor ? (flowSafeColor(rawColor, '') || null) : null
+    const edit = inlineEdit
+    if (edit) {
+      const runs = captureInlineEditorRuns()
+      const selection = inlineSelectionRef.current || { start: 0, end: 0 }
+      if (selection.end > selection.start) {
+        const nextRuns = flowApplyRunsStyle(runs, selection.start, selection.end, { color }, false)
+        refreshInlineEditorRuns(nextRuns, selection)
+      } else {
+        const nextRuns = flowNormalizeRuns(runs).map(run => {
+          const next = { ...run }
+          delete next.color
+          return next
+        })
+        refreshInlineEditorRuns(nextRuns, selection, { textColor: color || flowSafeColor(edit.color, DRAWING_DEFAULT_COLOR) })
+      }
+      return
+    }
+    const target = flowFontTarget()
+    if (!target) return
+    pushHistory()
+    target.item.textColor = color || undefined
+    if (Array.isArray(target.item.richText)) {
+      target.item.richText = flowNormalizeRuns(target.item.richText.map(run => {
+        const next = { ...run }
+        delete next.color
+        return next
+      }), target.type === 'node' ? target.item.text : target.item.label)
+      if (!flowRunsHaveStyles(target.item.richText)) delete target.item.richText
+    }
+    markDirty()
+    renderScene()
+    forceFontUi(value => value + 1)
+  }, [flowFontTarget, inlineEdit, markDirty, pushHistory, renderScene])
+
+  const applyFlowHighlight = useCallback((rawColor) => {
+    const background = rawColor ? (flowNormalizeHighlight(rawColor) || null) : null
+    const edit = inlineEdit
+    if (edit) {
+      const runs = captureInlineEditorRuns()
+      const selection = inlineSelectionRef.current || { start: 0, end: 0 }
+      let nextRuns
+      if (selection.end > selection.start) {
+        nextRuns = flowApplyRunsStyle(runs, selection.start, selection.end, { background }, false)
+      } else if (background) {
+        nextRuns = flowApplyRunsStyle(runs, 0, flowRunsPlainText(runs).length, { background }, true)
+      } else {
+        nextRuns = flowNormalizeRuns(runs).map(run => {
+          const next = { ...run }
+          delete next.background
+          return next
+        })
+      }
+      refreshInlineEditorRuns(nextRuns, selection)
+      return
+    }
+    const target = flowFontTarget()
+    if (!target) return
+    const plain = target.type === 'node' ? String(target.item.text || '') : String(target.item.label || '')
+    if (!plain) return
+    pushHistory()
+    let runs = target.type === 'node' ? flowNodeRuns(target.item) : flowEdgeRuns(target.item)
+    if (!runs.length) runs = flowNormalizeRuns([], plain)
+    if (background) {
+      runs = flowApplyRunsStyle(runs, 0, flowRunsPlainText(runs).length, { background }, true)
+    } else {
+      runs = flowNormalizeRuns(runs).map(run => {
+        const next = { ...run }
+        delete next.background
+        return next
+      })
+    }
+    const compact = flowCompactRichText(runs, plain)
+    if (compact) target.item.richText = compact
+    else delete target.item.richText
+    markDirty()
+    renderScene()
+    forceFontUi(value => value + 1)
+  }, [flowFontTarget, inlineEdit, markDirty, pushHistory, renderScene])
+
+  const toggleFutureFont = useCallback((checked) => {
+    const scene = sceneRef.current
+    const enabled = Boolean(checked)
+    if (enabled) {
+      const target = flowFontTarget()
+      const selection = inlineSelectionRef.current || { start: 0, end: 0 }
+      const inlineSize = inlineEdit
+        ? (selection.end > selection.start
+          ? flowBuildSelectionInfo(inlineRunsRef.current, selection, inlineBaseStyle()).fontSize
+          : inlineBaseStyle().fontSize)
+        : null
+      const base = inlineSize ?? target?.size ?? (tool === 'text' ? clampFlowFontSize(fontSize, FLOW_TEXT_FONT_SIZE) : futureFontSize)
+      pushHistory()
+      scene.futureTextFontEnabled = true
+      scene.futureTextFontSize = base
+      setApplyFutureFont(true)
+      setFutureFontSize(base)
+    } else {
+      if (!applyFutureFont && scene.futureTextFontEnabled === false) return
+      pushHistory()
+      scene.futureTextFontEnabled = false
+      setApplyFutureFont(false)
+    }
+    markDirty()
+    forceFontUi(value => value + 1)
+    if (inlineEdit) {
+      const selection = { ...(inlineSelectionRef.current || { start: 0, end: 0 }) }
+      requestAnimationFrame(() => {
+        const editor = inlineEditorRef.current
+        if (!editor) return
+        editor.focus()
+        flowSetSelectionOffsets(editor, selection.start, selection.end)
+      })
+    }
+  }, [applyFutureFont, flowFontTarget, fontSize, futureFontSize, inlineEdit, markDirty, pushHistory, tool])
 
   const hitFlowNode = useCallback((point) => {
     const nodes = sceneRef.current.nodes
@@ -5084,6 +5835,7 @@ function DrawingWorkspace() {
     const rawScene = item.scene && typeof item.scene === 'object' && Object.keys(item.scene).length ? item.scene : null
     if (rawScene) {
       sceneRef.current = normalizeFlowScene(rawScene)
+      syncFutureFontFromScene(sceneRef.current)
       const nextCanvas = { ...sceneRef.current.canvas }
       canvasSizeRef.current = nextCanvas
       gridCanvasRef.current = null
@@ -5106,6 +5858,7 @@ function DrawingWorkspace() {
       return
     }
     sceneRef.current = createFlowScene()
+    syncFutureFontFromScene(sceneRef.current)
     const blankCanvas = { ...sceneRef.current.canvas }
     canvasSizeRef.current = blankCanvas
     gridCanvasRef.current = null
@@ -5156,7 +5909,7 @@ function DrawingWorkspace() {
       legacy.src = item.image
     }
     requestAnimationFrame(centerCanvasView)
-  }, [renderScene, centerCanvasView])
+  }, [renderScene, centerCanvasView, syncFutureFontFromScene])
 
   const saveDrawingNow = useCallback(async (quiet = false) => {
     const sid = selectedIdRef.current
@@ -5337,7 +6090,7 @@ function DrawingWorkspace() {
   useEffect(() => {
     const onKeyDown = (event) => {
       const tag = document.activeElement?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable) return
       const modifier = event.ctrlKey || event.metaKey
       const key = String(event.key || '').toLowerCase()
       if (modifier && key === 'z') {
@@ -5362,18 +6115,30 @@ function DrawingWorkspace() {
 
   const beginInlineNodeEdit = useCallback((node, selectAll = true) => {
     if (!node) return
+    const baseFontSize = node.type === 'text'
+      ? clampFlowFontSize(node.fontSize, FLOW_TEXT_FONT_SIZE)
+      : clampFlowFontSize(node.fontSize, 18)
+    const baseTextColor = flowSafeColor(node.textColor, flowSafeColor(node.color, DRAWING_DEFAULT_COLOR))
+    const runs = flowNodeRuns(node)
+    inlineRunsRef.current = runs
+    inlineSelectionRef.current = { start: 0, end: 0 }
+    setInlineSelectionInfo(null)
     setInlineEdit({
       kind: 'node',
       id: node.id,
-      value: node.text || '',
-      original: node.text || '',
+      html: flowRunsHtml(runs, { fontSize: baseFontSize, color: baseTextColor }),
+      version: 0,
+      restoreSelection: null,
+      originalText: String(node.text || ''),
+      originalRunsJson: JSON.stringify(runs),
       selectAll,
       left: node.type === 'text' ? node.x : node.x + 6,
       top: node.type === 'text' ? node.y : node.y + 6,
       width: node.type === 'text' ? Math.max(node.w, 180) : Math.max(40, node.w - 12),
       height: node.type === 'text' ? Math.max(node.h, 36) : Math.max(32, node.h - 12),
       color: node.color || DRAWING_DEFAULT_COLOR,
-      fontSize: node.type === 'text' ? (node.fontSize || 24) : Math.max(14, Math.min(node.fontSize || 18, (node.h - 20) / 1.4)),
+      textColor: baseTextColor,
+      fontSize: baseFontSize,
       textAlign: node.type === 'text' ? 'left' : 'center',
     })
   }, [])
@@ -5384,18 +6149,30 @@ function DrawingWorkspace() {
     const geometry = flowEdgeGeometry(edge, nodeMap)
     if (!geometry) return
     const mid = flowPolylineMidpoint(geometry.points)
+    const edgeFontSize = clampFlowFontSize(edge.fontSize, FLOW_EDGE_FONT_SIZE)
+    const baseTextColor = flowSafeColor(edge.textColor, flowSafeColor(edge.color, DRAWING_DEFAULT_COLOR))
+    const runs = flowEdgeRuns(edge)
+    const editHeight = Math.max(36, edgeFontSize * 1.8)
+    const editWidth = Math.max(180, edgeFontSize * 12)
+    inlineRunsRef.current = runs
+    inlineSelectionRef.current = { start: 0, end: 0 }
+    setInlineSelectionInfo(null)
     setInlineEdit({
       kind: 'edge',
       id: edge.id,
-      value: edge.label || '',
-      original: edge.label || '',
+      html: flowRunsHtml(runs, { fontSize: edgeFontSize, color: baseTextColor }),
+      version: 0,
+      restoreSelection: null,
+      originalText: String(edge.label || ''),
+      originalRunsJson: JSON.stringify(runs),
       selectAll: true,
-      left: mid.x - 80,
-      top: mid.y - 16,
-      width: 160,
-      height: 32,
+      left: mid.x - editWidth / 2,
+      top: mid.y - editHeight / 2,
+      width: editWidth,
+      height: editHeight,
       color: edge.color || DRAWING_DEFAULT_COLOR,
-      fontSize: 14,
+      textColor: baseTextColor,
+      fontSize: edgeFontSize,
       textAlign: 'center',
     })
   }, [])
@@ -5403,48 +6180,88 @@ function DrawingWorkspace() {
   const commitInlineEdit = useCallback(() => {
     if (!inlineEdit) return
     const scene = sceneRef.current
-    if (inlineEdit.kind === 'node') {
-      const node = scene.nodes.find(item => item.id === inlineEdit.id)
-      if (node && node.text !== inlineEdit.value) {
-        pushHistory()
-        node.text = inlineEdit.value
-        if (node.type === 'text') {
-          const ctx = canvasRef.current?.getContext('2d')
-          if (ctx) {
-            const size = Number(node.fontSize) || 24
-            ctx.font = `${size}px sans-serif`
-            const lines = String(node.text || '').split('\n')
-            node.w = Math.ceil(Math.max(40, Math.max(...lines.map(line => ctx.measureText(line).width)))) + 8
-            node.h = Math.ceil(size * 1.4 * lines.length) + 4
-          }
+    const editorRuns = inlineEditorRef.current ? flowParseEditorRuns(inlineEditorRef.current) : inlineRunsRef.current
+    const normalized = flowNormalizeRuns(editorRuns)
+    const plain = flowRunsPlainText(normalized)
+    const changed = plain !== String(inlineEdit.originalText ?? '') || JSON.stringify(normalized) !== String(inlineEdit.originalRunsJson || '[]')
+    if (changed) {
+      pushHistory()
+      if (inlineEdit.kind === 'node') {
+        const node = scene.nodes.find(item => item.id === inlineEdit.id)
+        if (node) {
+          node.text = plain
+          node.fontSize = clampFlowFontSize(inlineEdit.fontSize, node.type === 'text' ? FLOW_TEXT_FONT_SIZE : 18)
+          const textColor = flowSafeColor(inlineEdit.textColor, '')
+          if (textColor) node.textColor = textColor
+          else delete node.textColor
+          const compact = flowCompactRichText(normalized, plain)
+          if (compact) node.richText = compact
+          else delete node.richText
+          if (node.type === 'text') measureFlowTextNode(node)
+          markDirty()
+          renderScene()
         }
-        markDirty()
-        renderScene()
-      }
-    } else if (inlineEdit.kind === 'edge') {
-      const edge = scene.edges.find(item => item.id === inlineEdit.id)
-      const nextLabel = String(inlineEdit.value || '').trim()
-      if (edge && edge.label !== nextLabel) {
-        pushHistory()
-        edge.label = nextLabel
-        markDirty()
-        renderScene()
+      } else if (inlineEdit.kind === 'edge') {
+        const edge = scene.edges.find(item => item.id === inlineEdit.id)
+        if (edge) {
+          edge.label = plain
+          edge.fontSize = clampFlowFontSize(inlineEdit.fontSize, FLOW_EDGE_FONT_SIZE)
+          const textColor = flowSafeColor(inlineEdit.textColor, '')
+          if (textColor) edge.textColor = textColor
+          else delete edge.textColor
+          const compact = flowCompactRichText(normalized, plain)
+          if (compact) edge.richText = compact
+          else delete edge.richText
+          markDirty()
+          renderScene()
+        }
       }
     }
+    inlineRunsRef.current = []
+    inlineSelectionRef.current = { start: 0, end: 0 }
+    setInlineSelectionInfo(null)
     setInlineEdit(null)
-  }, [inlineEdit, markDirty, renderScene, pushHistory])
+  }, [inlineEdit, markDirty, measureFlowTextNode, renderScene, pushHistory])
 
   const cancelInlineEdit = () => {
     inlineCancelRef.current = true
+    inlineRunsRef.current = []
+    inlineSelectionRef.current = { start: 0, end: 0 }
+    setInlineSelectionInfo(null)
     setInlineEdit(null)
   }
 
-  const handleInlineBlur = () => {
+  const handleInlineBlur = (event) => {
     if (inlineCancelRef.current) {
       inlineCancelRef.current = false
       return
     }
-    commitInlineEdit()
+    const related = event?.relatedTarget
+    if (toolbarInteractionRef.current || (related && related.closest && related.closest('.flow-toolbar'))) return
+    window.setTimeout(() => {
+      if (toolbarInteractionRef.current) return
+      const active = document.activeElement
+      if (active && active.closest && active.closest('.flow-toolbar')) return
+      commitInlineEdit()
+    }, 0)
+  }
+
+  const handleInlineInput = () => {
+    const runs = captureInlineEditorRuns()
+    const selection = flowSelectionOffsets(inlineEditorRef.current) || inlineSelectionRef.current
+    inlineSelectionRef.current = selection
+    updateInlineSelectionInfo(runs, selection)
+  }
+
+  const handleInlineSelection = () => {
+    captureInlineSelection()
+  }
+
+  const handleInlinePaste = (event) => {
+    event.preventDefault()
+    const text = event.clipboardData?.getData('text/plain') || ''
+    flowInsertTextAtSelection(inlineEditorRef.current, text)
+    handleInlineInput()
   }
 
   const handleInlineKeyDown = (event) => {
@@ -5454,6 +6271,10 @@ function DrawingWorkspace() {
     } else if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
       commitInlineEdit()
+    } else if (event.key === 'Enter' && event.shiftKey) {
+      event.preventDefault()
+      flowInsertTextAtSelection(inlineEditorRef.current, '\n')
+      handleInlineInput()
     }
   }
 
@@ -5463,11 +6284,51 @@ function DrawingWorkspace() {
       const editor = inlineEditorRef.current
       if (!editor) return
       editor.focus()
-      if (inlineEdit.selectAll) editor.select()
-      else editor.setSelectionRange(editor.value.length, editor.value.length)
+      if (inlineEdit.restoreSelection) {
+        flowSetSelectionOffsets(editor, inlineEdit.restoreSelection.start, inlineEdit.restoreSelection.end)
+      } else if (inlineEdit.selectAll) {
+        const range = document.createRange()
+        range.selectNodeContents(editor)
+        const selection = window.getSelection()
+        if (selection) {
+          selection.removeAllRanges()
+          selection.addRange(range)
+        }
+      } else {
+        const length = flowRunsPlainText(inlineRunsRef.current).length
+        flowSetSelectionOffsets(editor, length, length)
+      }
+      const selection = flowSelectionOffsets(editor) || inlineSelectionRef.current
+      inlineSelectionRef.current = selection
+      updateInlineSelectionInfo(inlineRunsRef.current, selection)
     })
     return () => cancelAnimationFrame(frame)
-  }, [inlineEdit?.kind, inlineEdit?.id])
+  }, [inlineEdit?.kind, inlineEdit?.id, inlineEdit?.version])
+
+  useEffect(() => {
+    if (!inlineEdit) return undefined
+    const onSelectionChange = () => {
+      const editor = inlineEditorRef.current
+      const selection = window.getSelection()
+      if (!editor || !selection || !selection.rangeCount) return
+      const range = selection.getRangeAt(0)
+      if (!editor.contains(range.startContainer) || !editor.contains(range.endContainer)) return
+      captureInlineSelection()
+    }
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => document.removeEventListener('selectionchange', onSelectionChange)
+  }, [inlineEdit?.kind, inlineEdit?.id, inlineEdit?.version])
+
+  useEffect(() => {
+    if (!highlightMenuOpen) return undefined
+    const onDocumentDown = (event) => {
+      if (!highlightMenuRef.current || !highlightMenuRef.current.contains(event.target)) {
+        setHighlightMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDocumentDown)
+    return () => document.removeEventListener('mousedown', onDocumentDown)
+  }, [highlightMenuOpen])
 
   const editSelection = () => {
     const selected = selectionRef.current
@@ -5554,7 +6415,9 @@ function DrawingWorkspace() {
     }
     if (tool === 'text') {
       const text = String(nodeText || '').trim() || '文字'
-      const size = Math.max(12, Number(fontSize) || 24)
+      const size = applyFutureFont
+        ? clampFlowFontSize(futureFontSize, FLOW_TEXT_FONT_SIZE)
+        : clampFlowFontSize(fontSize, FLOW_TEXT_FONT_SIZE)
       const ctx = canvas.getContext('2d')
       ctx.font = `${size}px sans-serif`
       const lines = text.split('\n')
@@ -5600,7 +6463,7 @@ function DrawingWorkspace() {
         h: spec.h,
         text: label,
         color,
-        fontSize: spec.fontSize,
+        fontSize: applyFutureFont ? clampFlowFontSize(futureFontSize, FLOW_TEXT_FONT_SIZE) : spec.fontSize,
       }
       sceneRef.current.nodes.push(node)
       applySelection({ type: 'node', id: node.id })
@@ -5643,6 +6506,7 @@ function DrawingWorkspace() {
         fromSide: autoSides.fromSide,
         label: String(edgeLabel || '').trim(),
         color,
+        fontSize: applyFutureFont ? clampFlowFontSize(futureFontSize, FLOW_TEXT_FONT_SIZE) : FLOW_EDGE_FONT_SIZE,
       }
       pushHistory()
       sceneRef.current.edges.push(edge)
@@ -5742,6 +6606,7 @@ function DrawingWorkspace() {
           fromSide: connection.fromSide,
           label: '',
           color,
+          fontSize: applyFutureFont ? clampFlowFontSize(futureFontSize, FLOW_TEXT_FONT_SIZE) : FLOW_EDGE_FONT_SIZE,
         }
         pushHistory()
         sceneRef.current.edges.push(edge)
@@ -5813,6 +6678,7 @@ function DrawingWorkspace() {
     const hasContent = currentScene.nodes.length > 0 || currentScene.edges.length > 0 || currentScene.strokes.length > 0 || Boolean(currentScene.baseImage)
     if (hasContent) pushHistory()
     sceneRef.current = createFlowScene()
+    syncFutureFontFromScene(sceneRef.current)
     const resetCanvas = { ...sceneRef.current.canvas }
     canvasSizeRef.current = resetCanvas
     gridCanvasRef.current = null
@@ -5832,6 +6698,46 @@ function DrawingWorkspace() {
     setMessage('画布已清空，等待自动保存')
   }
 
+  const selectedFontTarget = flowFontTarget()
+  const inlinePartial = Boolean(inlineEdit && inlineSelectionInfo && inlineSelectionInfo.start < inlineSelectionInfo.end)
+  const inlineBase = inlineBaseStyle()
+  const selectedFontValue = selectedFontTarget ? selectedFontTarget.size : null
+  const fontControlValue = inlinePartial
+    ? clampFlowFontSize(inlineSelectionInfo.fontSize, inlineBase.fontSize)
+    : inlineEdit
+      ? inlineBase.fontSize
+      : selectedFontValue ?? (applyFutureFont ? futureFontSize : clampFlowFontSize(fontSize, FLOW_TEXT_FONT_SIZE))
+  const canChangeFont = Boolean(selectedFontTarget || applyFutureFont || tool === 'text' || inlineEdit)
+  const fontControlOptions = Array.from(new Set([...FLOW_FONT_OPTIONS, fontControlValue])).sort((a, b) => a - b)
+  const canStyleText = Boolean(selectedFontTarget || inlineEdit)
+  const activeTextColor = inlinePartial
+    ? inlineSelectionInfo.color
+    : inlineEdit
+      ? inlineBase.color
+      : selectedFontTarget
+        ? (selectedFontTarget.item.textColor || selectedFontTarget.item.color || DRAWING_DEFAULT_COLOR)
+        : DRAWING_DEFAULT_COLOR
+  const textColorInput = flowColorInputValue(activeTextColor, DRAWING_DEFAULT_COLOR)
+  const highlightControlValue = inlinePartial
+    ? flowNormalizeHighlight(inlineSelectionInfo.background)
+    : inlineEdit
+      ? flowNormalizeHighlight(inlineSelectionInfo?.background || '')
+      : selectedFontTarget
+        ? flowCommonHighlight(selectedFontTarget.type === 'node' ? flowNodeRuns(selectedFontTarget.item) : flowEdgeRuns(selectedFontTarget.item))
+        : ''
+  const highlightControlPreset = FLOW_HIGHLIGHT_PRESETS.find(item => item.value === highlightControlValue) || FLOW_HIGHLIGHT_PRESETS[0]
+  const fontControlHint = inlinePartial
+    ? `已选中 ${inlineSelectionInfo.length} 字，仅修改选中文字${inlineSelectionInfo.text ? `：${inlineSelectionInfo.text.slice(0, 14)}${inlineSelectionInfo.text.length > 14 ? '…' : ''}` : ''}`
+    : inlineEdit
+      ? '编辑中：未选中片段时修改整个节点/连线文字；拖动鼠标可只选中一部分'
+      : selectedFontTarget
+        ? `${applyFutureFont ? '修改选中对象并同步后续新文字' : '仅修改选中'}：${selectedFontTarget.label}`
+        : applyFutureFont
+          ? '后续新文字（文字、图形文字、连线标签）使用此字号'
+          : tool === 'text'
+            ? '设置下一个文字节点的字号'
+            : '先选中文字/节点/连线，或勾选“后续新文字沿用此字号”'
+
   return <>
     <div className="drawing-workspace">
       <Panel title="绘图列表" eyebrow="DRAWINGS" className="notebook-list-panel drawing-list-panel" right={<span className="micro">{items.length}</span>}>
@@ -5847,7 +6753,23 @@ function DrawingWorkspace() {
       </Panel>
       <Panel title={title || '流程图 / 网络拓扑'} eyebrow="FLOWCHART / TOPOLOGY / ANNOTATION" className="notebook-editor-panel drawing-editor-panel" right={<div className="quick-buttons"><span className={`drawing-save-state ${dirty ? 'dirty' : ''}`}>{dirty ? (saving ? '保存中…' : '等待自动保存') : '已保存'}</span><button className="ghost" onClick={() => saveDrawingNow(false)} disabled={busy || saving}>立即保存</button></div>}>
         <div className="drawing-editor">
-          <div className="flow-toolbar">
+          <div
+            className="flow-toolbar"
+            onPointerDownCapture={() => { toolbarInteractionRef.current = true; window.clearTimeout(toolbarTimerRef.current); toolbarTimerRef.current = window.setTimeout(() => { toolbarInteractionRef.current = false }, 800) }}
+            onClickCapture={event => {
+              if (!inlineEdit) return
+              const target = event.target
+              if (target && target.closest && target.closest('select, input')) return
+              const selection = { ...(inlineSelectionRef.current || { start: 0, end: 0 }) }
+              requestAnimationFrame(() => {
+                const editor = inlineEditorRef.current
+                if (!editor) return
+                editor.focus()
+                flowSetSelectionOffsets(editor, selection.start, selection.end)
+                captureInlineSelection()
+              })
+            }}
+          >
             <div className="flow-tool-section">
               <span className="flow-tool-label">工具</span>
               {FLOW_BASIC_TOOLS.map(([value, label]) => <button key={value} className={tool === value ? 'primary' : 'ghost'} onClick={() => { setTool(value); setMessage('') }}>{label}</button>)}
@@ -5856,10 +6778,63 @@ function DrawingWorkspace() {
               <span className="flow-tool-label">流程图 / 网络拓扑</span>
               {FLOW_SHAPE_TOOLS.map(([value, label]) => <button key={value} className={tool === value ? 'primary' : 'ghost'} onClick={() => { setTool(value); setMessage('') }}>{label}</button>)}
             </div>
+            <div className="flow-tool-section flow-font-section">
+              <span className="flow-tool-label">文字样式</span>
+              <button type="button" className="ghost drawing-font-step" aria-label="减小字号" title="减小选中文字字号" onMouseDown={e => e.preventDefault()} onClick={() => adjustFlowFontSize(-FLOW_FONT_STEP)} disabled={!canChangeFont || fontControlValue <= FLOW_FONT_MIN}>A−</button>
+              <select className="drawing-font-select" aria-label="文字字号" value={fontControlValue} onChange={e => changeFlowFontSize(Number(e.target.value))} disabled={!canChangeFont}>
+                {fontControlOptions.map(size => <option key={size} value={size}>{size}px</option>)}
+              </select>
+              <button type="button" className="ghost drawing-font-step" aria-label="增大字号" title="增大选中文字字号" onMouseDown={e => e.preventDefault()} onClick={() => adjustFlowFontSize(FLOW_FONT_STEP)} disabled={!canChangeFont || fontControlValue >= FLOW_FONT_MAX}>A＋</button>
+              <label className="drawing-color" title="修改选中文字或选中片段的文字颜色">文字颜色<input type="color" aria-label="文字颜色" value={textColorInput} onChange={e => changeFlowTextColor(e.target.value)} disabled={!canStyleText} /></label>
+              <button type="button" className="ghost drawing-font-step" aria-label="清除文字颜色" title="清除选中文字或选中片段的文字颜色覆盖" onMouseDown={e => e.preventDefault()} onClick={() => changeFlowTextColor(null)} disabled={!canStyleText}>清除颜色</button>
+              <div className="drawing-highlight-picker" ref={highlightMenuRef}>
+                <span className="drawing-highlight-label">文字高亮</span>
+                <button
+                  type="button"
+                  className={`drawing-highlight-trigger ${highlightControlValue ? 'colored' : 'none'}`}
+                  aria-label="文字高亮"
+                  aria-haspopup="listbox"
+                  aria-expanded={highlightMenuOpen}
+                  title="仅提供预设高亮色；选择后立即应用到当前选中文字或选中文字片段，不支持任意全色域高亮"
+                  style={highlightControlValue ? { backgroundColor: highlightControlValue, borderColor: highlightControlValue, color: '#07121c' } : undefined}
+                  onMouseDown={e => e.preventDefault()}
+                  onClick={() => setHighlightMenuOpen(open => !open)}
+                  disabled={!canStyleText}
+                >
+                  <span className={`drawing-highlight-swatch ${highlightControlValue ? '' : 'none'}`} style={highlightControlValue ? { backgroundColor: highlightControlValue } : undefined} />
+                  <span>{highlightControlPreset.label}</span>
+                  <span className="drawing-highlight-caret">▾</span>
+                </button>
+                {highlightMenuOpen && <div className="drawing-highlight-menu" role="listbox" aria-label="文字高亮预设">
+                  {FLOW_HIGHLIGHT_PRESETS.map(item => {
+                    const selected = highlightControlValue === item.value
+                    return <button
+                      key={item.value || 'none'}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      data-highlight-value={item.value}
+                      className={`drawing-highlight-option ${item.value ? 'colored' : 'none'} ${selected ? 'active' : ''}`}
+                      style={item.value ? { backgroundColor: item.value, borderColor: item.value, color: '#07121c' } : undefined}
+                      onMouseDown={e => e.preventDefault()}
+                      onClick={() => { applyFlowHighlight(item.value || null); setHighlightMenuOpen(false) }}
+                    >
+                      <span className="drawing-highlight-option-swatch" style={item.value ? { backgroundColor: item.value } : undefined} />
+                      <span className="drawing-highlight-option-label">{item.label}</span>
+                      <span className="drawing-highlight-option-check">{selected ? '✓' : ''}</span>
+                    </button>
+                  })}
+                </div>}
+              </div>
+              <label className="drawing-future-font" title="勾选后：当前字号会同步作为之后新建文字、图形节点文字和连线标签的默认字号；不勾选时只修改当前选中对象。">
+                <input type="checkbox" checked={applyFutureFont} onChange={e => toggleFutureFont(e.target.checked)} />
+                后续新文字沿用此字号
+              </label>
+              <span className="flow-font-hint">{fontControlHint}</span>
+            </div>
             <div className="flow-tool-section flow-tool-options">
               <label className="drawing-color">颜色<input type="color" value={color} onChange={e => setColor(e.target.value)} /></label>
               <label className="drawing-brush">粗细<input type="range" min="1" max="24" value={brush} onChange={e => setBrush(Number(e.target.value))} /><span>{brush}px</span></label>
-              {tool === 'text' && <label className="drawing-brush">字号<input type="range" min="12" max="96" value={fontSize} onChange={e => setFontSize(Number(e.target.value))} /><span>{fontSize}px</span></label>}
               <input className="drawing-text-input" value={nodeText} onChange={e => setNodeText(e.target.value)} placeholder="新节点默认文字（可选）" />
               {tool === 'edge' && <input className="drawing-text-input" value={edgeLabel} onChange={e => setEdgeLabel(e.target.value)} placeholder="连线标签（可选）" />}
               <button className="ghost" onClick={undo} disabled={!historyRef.current.past.length} title="Ctrl+Z 撤销">↶ 撤销</button>
@@ -5873,13 +6848,38 @@ function DrawingWorkspace() {
               <button className="ghost" onClick={centerCanvasView}>画布居中</button>
               <button className="ghost danger" onClick={clearCanvas}>清空画布</button>
             </div>
-            <div className="flow-toolbar-hint">操作：默认“移动/拖动”工具，按住空白区域拖动画布，按住节点拖动节点；鼠标滚轮直接放大/缩小；Shift + 滚轮左右横移；选择图形 → 点击画布放置 → 直接输入文字（Enter 完成）；把节点拖到画布边缘会自动在对应方向扩展画布，可反复上/下/左/右扩展；选中节点后拖四边蓝色圆点到目标节点即可快速连线，拖右下黄色方块缩放；双击节点或连线可编辑文字；Delete 删除选中；Ctrl+Z 撤销 / Ctrl+Y 重做；每秒自动保存</div>
+            <div className="flow-toolbar-hint">操作：默认“移动/拖动”工具，按住空白区域拖动画布，按住节点拖动节点；鼠标滚轮直接放大/缩小；Shift + 滚轮左右横移；选择图形 → 点击画布放置 → 直接输入文字（Enter 完成）；把节点拖到画布边缘会自动在对应方向扩展画布，可反复上/下/左/右扩展；选中节点后拖四边蓝色圆点到目标节点即可快速连线，拖右下黄色方块缩放；双击节点或连线可编辑文字；选中文字/节点/连线后可用“文字字号” A− / 下拉框 / A＋ 调整字号，勾选“后续新文字沿用”后新文字、图形文字和连线标签都使用当前字号；Delete 删除选中；Ctrl+Z 撤销 / Ctrl+Y 重做；每秒自动保存</div>
           </div>
           <div className="drawing-title-row"><input value={title} onChange={e => { const value = e.target.value; setTitle(value); titleRef.current = value; markDirty() }} placeholder="流程图 / 拓扑图标题" /><button className="ghost danger" onClick={deleteDrawing} disabled={busy}>删除绘图</button></div>
           <div className="drawing-canvas-wrap" ref={canvasWrapRef}>
             <div className="drawing-canvas-stage" style={{ width: (canvasSize.w + FLOW_CANVAS_MARGIN * 2) * zoom, height: (canvasSize.h + FLOW_CANVAS_MARGIN * 2) * zoom, backgroundSize: `${FLOW_GRID * zoom}px ${FLOW_GRID * zoom}px`, backgroundPosition: `${12 * zoom}px ${12 * zoom}px` }}>
               <canvas ref={canvasRef} tabIndex={-1} width={canvasSize.w} height={canvasSize.h} className="drawing-canvas" style={{ position: 'absolute', left: FLOW_CANVAS_MARGIN * zoom, top: FLOW_CANVAS_MARGIN * zoom, width: canvasSize.w * zoom, height: canvasSize.h * zoom, cursor: tool === 'text' ? 'text' : tool === 'select' ? 'grab' : 'crosshair', backgroundColor: '#000000' }} onPointerDown={startStroke} onPointerMove={moveStroke} onPointerUp={endStroke} onPointerCancel={endStroke} onPointerLeave={endStroke} onDoubleClick={handleDoubleClick} />
-              {inlineEdit && <textarea ref={inlineEditorRef} autoFocus className={`flow-inline-editor ${inlineEdit.kind === 'edge' ? 'edge-label' : ''}`} style={{ left: (FLOW_CANVAS_MARGIN + inlineEdit.left) * zoom, top: (FLOW_CANVAS_MARGIN + inlineEdit.top) * zoom, width: inlineEdit.width * zoom, height: inlineEdit.height * zoom, color: inlineEdit.color, fontSize: `${inlineEdit.fontSize * zoom}px`, textAlign: inlineEdit.textAlign }} value={inlineEdit.value} onChange={e => setInlineEdit(prev => prev ? { ...prev, value: e.target.value } : prev)} onBlur={handleInlineBlur} onKeyDown={handleInlineKeyDown} placeholder={inlineEdit.kind === 'edge' ? '连线标签' : '输入文字'} spellCheck={false} />}
+              {inlineEdit && <div
+                key={`${inlineEdit.kind}:${inlineEdit.id}:${inlineEdit.version || 0}`}
+                ref={inlineEditorRef}
+                contentEditable
+                suppressContentEditableWarning
+                className={`flow-inline-editor ${inlineEdit.kind === 'edge' ? 'edge-label' : ''}`}
+                style={{
+                  left: (FLOW_CANVAS_MARGIN + inlineEdit.left) * zoom,
+                  top: (FLOW_CANVAS_MARGIN + inlineEdit.top) * zoom,
+                  width: inlineEdit.width * zoom,
+                  height: inlineEdit.height * zoom,
+                  color: inlineEdit.textColor || inlineEdit.color,
+                  fontSize: `${inlineEdit.fontSize * zoom}px`,
+                  textAlign: inlineEdit.textAlign,
+                }}
+                data-placeholder={inlineEdit.kind === 'edge' ? '连线标签' : '输入文字'}
+                dangerouslySetInnerHTML={{ __html: inlineEdit.html || '' }}
+                onInput={handleInlineInput}
+                onMouseUp={handleInlineSelection}
+                onKeyUp={handleInlineSelection}
+                onSelect={handleInlineSelection}
+                onBlur={handleInlineBlur}
+                onKeyDown={handleInlineKeyDown}
+                onPaste={handleInlinePaste}
+                spellCheck={false}
+              />}
             </div>
           </div>
           {message && <div className="hint">{message}</div>}

@@ -1,9 +1,17 @@
+# Local runtime state, logs, browser data, and downloaded artifacts
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .venv/
 venv/
 .env
+.DS_Store
+Thumbs.db
+*.log
+*.pid
+*.tmp
+.coverage
+htmlcov/
 
 data/*
 !data/.gitkeep
@@ -14,19 +22,19 @@ runtime/*
 clients/local_data/*
 !clients/local_data/.gitkeep
 
-config/web.json
-config/server.key
-config/server.crt
-config/ca.key
-config/ca.crt
+# Real local configuration and secrets; keep only sanitized examples
+config/*
+!config/*.example.json
 clients/ai/config.json
 clients/ai/approval_config.json
 
+# Internal status/audit evidence
+docs/IMPLEMENTATION_STATUS.md
+docs/audit-*.md
 docs/test-evidence/
-pyexec2.egg-info/
 
+# Build outputs and package metadata
+pyexec2.egg-info/
 clients/web/node_modules/
 clients/web/dist/
-
-config/server.json
-config/proxy.json
+clients/web/.vite/
