@@ -79,7 +79,8 @@ def main():
         return
 
     scope = {"__name__": "__bootstrap_verify__"}
-    exec(compile(response["code"], "<bootstrap-verify>", "exec"), scope)
+    verify_code = compile(response["code"], "<bootstrap-verify>", "exec")
+    exec(verify_code, scope, scope)
     probe_results = scope["__run_validation_probes"]()
     registration_id = response["registration_id"]
     response = _send("onboard_verify", {

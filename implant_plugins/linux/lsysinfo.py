@@ -19,10 +19,10 @@ def run(runtime, args):
     uname = os.uname()
     data = {
         "hostname": socket.gethostname(),
-        "sysname": uname.sysname,
-        "release": uname.release,
-        "version": uname.version,
-        "machine": uname.machine,
+        "sysname": getattr(uname, "sysname", uname[0]),
+        "release": getattr(uname, "release", uname[2]),
+        "version": getattr(uname, "version", uname[3]),
+        "machine": getattr(uname, "machine", uname[4]),
         "platform": platform.platform(),
         "python": sys.version,
         "user": getpass.getuser(),

@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "summary": "通过 Windows GetAdaptersAddresses 和 GetIpForwardTable 查看网卡名称、描述、GUID、状态、类型、MAC、MTU、IPv4/IPv6、默认网关和 DNS；不依赖 ipconfig 或 PowerShell。",
+  "usage": "wnetif / netif",
+  "notes": "只读操作；默认网关来自 IPv4 路由表，DNS 来自 GetAdaptersAddresses。",
+  "args": [],
+  "examples": [
+    "netif",
+    "wnetif",
+    "ipconfig"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "system",
+      "module_label": "系统",
+      "label": "网卡信息",
+      "order": 35,
+      "command_template": "netif",
+      "fixed_args": {},
+      "params": []
+    }
+  ]
+}

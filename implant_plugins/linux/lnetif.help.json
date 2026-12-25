@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "summary": "读取 Linux 网卡、状态、MAC、IPv4/IPv6 地址、默认网关、DNS、MTU、速率和收发流量；不依赖外部 ip/ifconfig 命令。",
+  "usage": "lnetif / netif",
+  "notes": "只读操作；信息来自 /sys/class/net、/proc/net/if_inet6、/proc/net/route、/etc/resolv.conf 和 IPv4 ioctl。",
+  "args": [],
+  "examples": [
+    "netif",
+    "lnetif",
+    "ifconfig"
+  ],
+  "quick": [
+    {
+      "enabled": true,
+      "module": "system",
+      "module_label": "系统",
+      "label": "网卡信息",
+      "order": 35,
+      "command_template": "netif",
+      "fixed_args": {},
+      "params": []
+    }
+  ]
+}

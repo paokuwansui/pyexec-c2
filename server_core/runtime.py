@@ -10,6 +10,7 @@ import secrets
 import threading
 import time
 import urllib.parse
+import zlib
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,20 @@ from .implant_transports import get_transport_source
 from .task_engine import TaskEngine, TaskError
 
 PAYLOAD_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+
+APPROVAL_MODES = [
+    {"value": "all_allow", "label": "全部放行", "description": "所有 AI 操作自动通过，不再逐条等待人工审批。"},
+    {"value": "read_only", "label": "只读自动放行", "description": "只读 API 与只读目标插件自动通过；写入、执行和高风险操作进入审批。"},
+    {"value": "per_action", "label": "逐条审批", "description": "写操作逐条等待审批；可按下方功能或插件勾选明确例外。"},
+    {"value": "custom", "label": "自定义", "description": "由只读开关、功能例外和插件例外共同决定是否需要审批。"},
+]
+APPROVAL_MODE_VALUES = {item["value"] for item in APPROVAL_MODES}
+DEFAULT_APPROVAL_POLICY = {
+    "allow_read_only_actions": True,
+    "allow_read_only_plugins": False,
+    "allowed_actions": [],
+    "allowed_plugins": [],
+}
 
 
 APPROVAL_DECISION_ACTIONS = {
@@ -59,6 +74,8 @@ READ_ONLY_ACTIONS = {
     "approval.list",
     "approval.show",
     "approval.pending",
+    "approval.history",
+    "approval.policy.get",
     "server.capabilities",
     "ai.help.categories",
     "ai.help.tools",
@@ -86,8 +103,8 @@ READ_ONLY_ACTIONS = {
 }
 
 KNOWN_ACTIONS = frozenset({
-    "approval.approve", "approval.approve_all", "approval.list", "approval.pending", "approval.reject",
-    "approval.reject_all", "approval.show", "audit.tail", "beacon.clear", "beacon.clear_all", "beacon.list",
+    "approval.approve", "approval.approve_all", "approval.history", "approval.list", "approval.pending",
+    "approval.policy.get", "approval.policy.set", "approval.reject", "approval.reject_all", "approval.show", "audit.tail", "beacon.clear", "beacon.clear_all", "beacon.list",
     "beacon.note", "beacon.order.set", "beacon.settings", "beacon.show", "beacon.stash", "beacon.stop_queue",
     "auto.global.get", "auto.global.set", "data_plane.access_logs", "data_plane.access_logs.clear",
     "data_plane.apply", "data_plane.get", "data_plane.start", "data_plane.stop", "file.artifact.delete",
@@ -260,14 +277,261 @@ class ServerRuntime:
 
     @property
     def approval_mode(self) -> str:
-        return str(self.store.read_json("config.json", default={}).get("approval_mode", "per_action"))
+        mode = str(self.store.read_json("config.json", default={}).get("approval_mode", "per_action"))
+        return mode if mode in APPROVAL_MODE_VALUES else "per_action"
+
+    @staticmethod
+    def _policy_bool(value, fallback=False) -> bool:
+        if isinstance(value, bool):
+            return value
+        if value is None:
+            return fallback
+        return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+    @staticmethod
+    def _normalize_policy_list(value, *, lowercase=False, limit=500) -> list[str]:
+        if isinstance(value, str):
+            value = value.replace(",", "\n").splitlines()
+        if not isinstance(value, (list, tuple, set)):
+            return []
+        out = []
+        seen = set()
+        for item in value:
+            text = str(item or "").strip()
+            if not text:
+                continue
+            if lowercase:
+                text = text.lower()
+            if text in seen:
+                continue
+            seen.add(text)
+            out.append(text)
+            if len(out) >= limit:
+                break
+        return sorted(out)
+
+    def approval_policy(self) -> dict:
+        cfg = self.store.read_json("config.json", default={}) or {}
+        raw = cfg.get("approval_policy")
+        if not isinstance(raw, dict):
+            raw = {}
+        mode = self.approval_mode
+        return {
+            "allow_read_only_actions": self._policy_bool(raw.get("allow_read_only_actions"), True),
+            "allow_read_only_plugins": self._policy_bool(raw.get("allow_read_only_plugins"), mode == "read_only"),
+            "allowed_actions": self._normalize_policy_list(raw.get("allowed_actions")),
+            "allowed_plugins": self._normalize_policy_list(raw.get("allowed_plugins"), lowercase=True),
+        }
+
+    def _default_policy_for_mode(self, mode: str, current: dict | None = None) -> dict:
+        policy = dict(DEFAULT_APPROVAL_POLICY)
+        if isinstance(current, dict):
+            policy.update({
+                "allowed_actions": self._normalize_policy_list(current.get("allowed_actions")),
+                "allowed_plugins": self._normalize_policy_list(current.get("allowed_plugins"), lowercase=True),
+            })
+        if mode == "read_only":
+            policy["allow_read_only_actions"] = True
+            policy["allow_read_only_plugins"] = True
+        elif mode == "per_action":
+            policy["allow_read_only_actions"] = True
+            policy["allow_read_only_plugins"] = False
+        elif mode == "custom":
+            policy["allow_read_only_actions"] = True
+            policy["allow_read_only_plugins"] = False
+        return policy
 
     def set_approval_mode(self, mode: str) -> str:
-        if mode not in {"all_allow", "per_action"}:
-            raise RuntimeErrorBase("approval_mode must be all_allow or per_action")
-        self.store.update_json("config.json", lambda cfg: {**cfg, "approval_mode": mode})
-        self.store.event("config.approval_mode", {"mode": mode}, actor="client")
+        mode = str(mode or "").strip().lower()
+        if mode not in APPROVAL_MODE_VALUES:
+            raise RuntimeErrorBase("approval_mode must be one of: all_allow, read_only, per_action, custom")
+        current_policy = self.approval_policy()
+        next_policy = self._default_policy_for_mode(mode, current_policy) if mode != "all_allow" else current_policy
+        self.store.update_json("config.json", lambda cfg: {
+            **cfg,
+            "approval_mode": mode,
+            "approval_policy": next_policy,
+        })
+        self.store.event("config.approval_mode", {"mode": mode, "policy": next_policy}, actor="client")
         return mode
+
+    def set_approval_policy(self, mode: str | None = None, patch: dict | None = None) -> dict:
+        current_mode = self.approval_mode
+        next_mode = str(mode or current_mode).strip().lower()
+        if next_mode not in APPROVAL_MODE_VALUES:
+            raise RuntimeErrorBase("approval_mode must be one of: all_allow, read_only, per_action, custom")
+        current_policy = self.approval_policy()
+        policy = self._default_policy_for_mode(next_mode, current_policy) if next_mode != "all_allow" else dict(current_policy)
+        patch = patch if isinstance(patch, dict) else {}
+        if "allow_read_only_actions" in patch:
+            policy["allow_read_only_actions"] = self._policy_bool(patch.get("allow_read_only_actions"), policy.get("allow_read_only_actions", True))
+        if "allow_read_only_plugins" in patch:
+            policy["allow_read_only_plugins"] = self._policy_bool(patch.get("allow_read_only_plugins"), policy.get("allow_read_only_plugins", False))
+        if "allowed_actions" in patch:
+            wanted = set(self._normalize_policy_list(patch.get("allowed_actions")))
+            policy["allowed_actions"] = sorted(
+                name for name in wanted
+                if name in KNOWN_ACTIONS and not name.startswith("approval.")
+            )
+        if "allowed_plugins" in patch:
+            policy["allowed_plugins"] = self._normalize_policy_list(patch.get("allowed_plugins"), lowercase=True)
+        self.store.update_json("config.json", lambda cfg: {
+            **cfg,
+            "approval_mode": next_mode,
+            "approval_policy": policy,
+        })
+        self.store.event("config.approval_policy", {"mode": next_mode, "policy": policy}, actor="client")
+        return {"approval_mode": next_mode, "approval_policy": policy}
+
+    def _implant_plugin_policy_entries(self) -> list[dict]:
+        grouped: dict[str, dict] = {}
+        risk_rank = {"R0": 0, "R1": 1, "R2": 2, "R3": 3}
+        for meta in self.plugins.list("implant"):
+            manifest = meta.get("manifest") or {}
+            if not manifest:
+                continue
+            commands = [str(item).strip() for item in (manifest.get("commands") or []) if str(item).strip()]
+            if not commands:
+                continue
+            primary = commands[0].lower()
+            logical = primary[1:] if len(primary) > 1 and primary[0] in {"l", "w"} else primary
+            if not logical:
+                continue
+            entry = grouped.setdefault(logical, {
+                "id": logical,
+                "display_name": str(meta.get("display_name") or logical),
+                "commands": set(),
+                "aliases": set(),
+                "platforms": set(),
+                "risk": "R0",
+                "write_disk": False,
+                "read_only": True,
+            })
+            if not entry.get("display_name"):
+                entry["display_name"] = str(meta.get("display_name") or logical)
+            entry["commands"].update(commands)
+            for value in [meta.get("name"), str(meta.get("name") or "").split("/")[-1], *commands]:
+                low = str(value or "").strip().lower()
+                if not low:
+                    continue
+                entry["aliases"].add(low)
+                if len(low) > 1 and low[0] in {"l", "w"}:
+                    entry["aliases"].add(low[1:])
+            entry["aliases"].add(logical)
+            entry["platforms"].add(str(manifest.get("platform") or meta.get("platform") or "all").lower())
+            risk = str(manifest.get("risk") or "R0").upper()
+            if risk_rank.get(risk, 0) > risk_rank.get(entry["risk"], 0):
+                entry["risk"] = risk
+            entry["write_disk"] = bool(entry["write_disk"] or manifest.get("write_disk", False))
+            entry["read_only"] = bool(not entry["write_disk"] and entry["risk"] in {"R0", "R1"})
+        output = []
+        for entry in grouped.values():
+            output.append({
+                "id": entry["id"],
+                "display_name": entry["display_name"],
+                "label": entry["display_name"],
+                "commands": sorted(entry["commands"]),
+                "aliases": sorted(entry["aliases"]),
+                "platforms": sorted(entry["platforms"]),
+                "risk": entry["risk"],
+                "write_disk": bool(entry["write_disk"]),
+                "read_only": bool(entry["read_only"]),
+            })
+        return sorted(output, key=lambda item: item["id"])
+
+    def _approval_plugin_keys(self, action: str, args: dict | None = None) -> set[str]:
+        args = args if isinstance(args, dict) else {}
+        keys: set[str] = set()
+        action = str(action or "")
+        if action == "task.create":
+            raw = str(args.get("plugin") or "").strip().lower()
+            if raw:
+                keys.add(raw)
+                if len(raw) > 1 and raw[0] in {"l", "w"}:
+                    keys.add(raw[1:])
+                try:
+                    resolved = str(self.tasks.resolve_plugin(str(args.get("beacon_id") or ""), raw)).strip().lower()
+                    if resolved:
+                        keys.add(resolved)
+                        if len(resolved) > 1 and resolved[0] in {"l", "w"}:
+                            keys.add(resolved[1:])
+                except Exception:
+                    pass
+        elif action == "script.run":
+            keys.update({"python", "lpython", "wpython"})
+        elif action in {"file.list", "file.read", "file.write", "file.download", "file.collect", "file.push", "file.memexec"}:
+            mapping = {
+                "file.list": ["ls", "lls", "wls"],
+                "file.read": ["cat", "lcat", "wcat"],
+                "file.write": ["tee", "ltee", "wtee"],
+                "file.download": ["dd", "ldd", "wdd"],
+                "file.collect": ["download", "ldownload", "wdownload"],
+                "file.push": ["upload", "lupload", "wupload"],
+                "file.memexec": ["memexec", "lmemexec", "wmemexec"],
+            }
+            keys.update(mapping.get(action, []))
+        elif action in {"proxy.beacon.start", "proxy.beacon.stop"}:
+            keys.update({"socks", "lsocks", "wsocks"})
+        elif action == "protocol.upgrade":
+            keys.update({"upgrade", "lupgrade", "wupgrade"})
+        entries = self._implant_plugin_policy_entries()
+        for entry in entries:
+            aliases = set(entry.get("aliases") or [])
+            if keys & aliases:
+                keys |= aliases
+                keys.update(str(item).lower() for item in entry.get("commands") or [])
+        return {item for item in keys if item}
+
+    def approval_decision(self, action: str, args: dict | None = None) -> dict:
+        action = str(action or "")
+        args = args if isinstance(args, dict) else {}
+        mode = self.approval_mode
+        if action in APPROVAL_DECISION_ACTIONS:
+            return {"requires_approval": False, "reason": "approval_decision_api", "mode": mode}
+        if mode == "all_allow":
+            return {"requires_approval": False, "reason": "mode_all_allow", "mode": mode}
+        if action not in KNOWN_ACTIONS:
+            return {"requires_approval": True, "reason": "unknown_action", "mode": mode}
+        policy = self.approval_policy()
+        if action in READ_ONLY_ACTIONS and policy.get("allow_read_only_actions"):
+            return {"requires_approval": False, "reason": "read_only_action", "mode": mode}
+        if action in set(policy.get("allowed_actions") or []):
+            return {"requires_approval": False, "reason": "allowed_action", "mode": mode}
+        plugin_keys = self._approval_plugin_keys(action, args)
+        allowed_plugins = set(policy.get("allowed_plugins") or [])
+        matched_allowed = sorted(plugin_keys & allowed_plugins)
+        if matched_allowed:
+            return {"requires_approval": False, "reason": "allowed_plugin", "mode": mode, "plugin": matched_allowed[0]}
+        if policy.get("allow_read_only_plugins") and plugin_keys:
+            readonly_aliases = set()
+            for entry in self._implant_plugin_policy_entries():
+                if entry.get("read_only"):
+                    readonly_aliases.update(entry.get("aliases") or [])
+            matched_readonly = sorted(plugin_keys & readonly_aliases)
+            if matched_readonly:
+                return {"requires_approval": False, "reason": "read_only_plugin", "mode": mode, "plugin": matched_readonly[0]}
+        return {"requires_approval": True, "reason": "policy_requires_approval", "mode": mode}
+
+    def approval_policy_snapshot(self) -> dict:
+        categories = [{"id": item["id"], "title": item["title"]} for item in AI_CATEGORIES if item.get("id") not in {"approval", "features", "help", "plugin_tools"}]
+        actions = []
+        for name in sorted(KNOWN_ACTIONS):
+            if name.startswith("approval."):
+                continue
+            spec = get_action_spec(name) or {}
+            actions.append({
+                "name": name,
+                "category": str(spec.get("category") or "server"),
+                "read_only": name in READ_ONLY_ACTIONS,
+            })
+        return {
+            "approval_mode": self.approval_mode,
+            "policy": self.approval_policy(),
+            "modes": [dict(item) for item in APPROVAL_MODES],
+            "categories": categories,
+            "actions": actions,
+            "plugins": self._implant_plugin_policy_entries(),
+        }
 
     # ------------------------------------------------------------------
     # Beacon / implant transport
@@ -475,6 +739,8 @@ class ServerRuntime:
             same_host = bool(host_id and stored_host and host_id == stored_host)
             boot_changed = bool(same_host and boot_id and stored_boot and boot_id != stored_boot)
 
+            compact_claim = bool(request.get("compact"))
+
             def allow_stage2() -> dict:
                 self._onetime_waiters.pop(beacon_id, None)
                 current.pop("client_pub", None)
@@ -484,6 +750,9 @@ class ServerRuntime:
                 current["_last_boot_id"] = boot_id
                 self.active_payloads[token] = current
                 self._persist_active_payload(token, current, str(current.get("_normal_launcher") or ""))
+                if compact_claim:
+                    packed = zlib.compress(stage2_source.encode("utf-8"), 9)
+                    return {"source_z": base64.b64encode(packed).decode("ascii")}
                 return {"source": stage2_source}
 
             if boot_changed or not snapshot.get("alive"):
@@ -870,22 +1139,26 @@ class ServerRuntime:
         if action in APPROVAL_DECISION_ACTIONS and actor not in {"human", "ai_approval"}:
             return {"status": "error", "error": "approval token required for approval decisions"}
         # Humans always bypass approval policy. AI worker and AI approver
-        # actions remain governed by all-allow vs per-action approval.
-        if actor in {"ai", "ai_approval"} and self.approval_mode == "per_action" and action not in READ_ONLY_ACTIONS and not action.startswith("approval."):
+        # actions are evaluated against the granular approval mode, read-only
+        # toggles, allowed action list and allowed plugin list. Approval
+        # decision APIs are role-checked above and exempt from re-approval.
+        if actor in {"ai", "ai_approval"} and action not in APPROVAL_DECISION_ACTIONS:
             if action not in KNOWN_ACTIONS:
                 return {"status": "error", "error": "unknown action"}
-            try:
-                arg_size = len(json.dumps(args or {}, ensure_ascii=False).encode("utf-8"))
-            except Exception:
-                return {"status": "error", "error": "args must be JSON-serializable"}
-            if arg_size > 128 * 1024:
-                return {"status": "error", "error": "approval args exceed 128KB limit"}
-            if len(self._list_approvals(status="pending")) >= 200:
-                return {"status": "error", "error": "too many pending approvals"}
-            if not note:
-                return {"status": "error", "error": "AI write operations require a non-empty note for approval review"}
-            approval = self._create_approval(action, args, actor, note=note)
-            return {"status": "approval_required", "approval": approval}
+            decision = self.approval_decision(action, args)
+            if decision.get("requires_approval"):
+                try:
+                    arg_size = len(json.dumps(args or {}, ensure_ascii=False).encode("utf-8"))
+                except Exception:
+                    return {"status": "error", "error": "args must be JSON-serializable"}
+                if arg_size > 128 * 1024:
+                    return {"status": "error", "error": "approval args exceed 128KB limit"}
+                if len(self._list_approvals(status="pending")) >= 200:
+                    return {"status": "error", "error": "too many pending approvals"}
+                if not note:
+                    return {"status": "error", "error": "AI write operations require a non-empty note for approval review"}
+                approval = self._create_approval(action, args, actor, note=note)
+                return {"status": "approval_required", "approval": approval}
         try:
             result = await self._dispatch(action, args, actor=actor)
             self.store.event("action.completed", {"action": action, "args": args, "actor": actor, "origin": origin}, actor=actor)
@@ -905,15 +1178,19 @@ class ServerRuntime:
             beacons.append({key: item[key] for key in beacon_fields if key in item})
         listeners = self.listeners.list()
         task_summary = self.tasks.summary()
-        pending_approvals = 0
-        total_approvals = 0
+        approval_counts = {"pending": 0, "approved": 0, "rejected": 0, "failed": 0, "processed": 0, "total": 0}
         for path in self.store.list_files("approvals", "*.json"):
             record = self.store.read_json(f"approvals/{path.name}", default={}) or {}
             if not record:
                 continue
-            total_approvals += 1
-            if record.get("status") == "pending":
-                pending_approvals += 1
+            approval_counts["total"] += 1
+            approval_status = str(record.get("status") or "")
+            if approval_status in approval_counts:
+                approval_counts[approval_status] += 1
+            if approval_status in {"approved", "rejected", "failed"}:
+                approval_counts["processed"] += 1
+        pending_approvals = approval_counts["pending"]
+        total_approvals = approval_counts["total"]
         plugins = self.plugins.list(compact=True)
         from .access_log import AccessLog
         transfer_events = AccessLog(self.settings.runtime_dir / "data_plane" / "access_log.jsonl").recent_transfers(limit=20)
@@ -936,7 +1213,14 @@ class ServerRuntime:
             "beacons": beacons,
             "listeners": listeners,
             "tasks": task_summary,
-            "approvals": {"pending": pending_approvals, "total": total_approvals},
+            "approvals": {
+                "pending": pending_approvals,
+                "total": total_approvals,
+                "approved": approval_counts["approved"],
+                "rejected": approval_counts["rejected"],
+                "failed": approval_counts["failed"],
+                "processed": approval_counts["processed"],
+            },
             "plugins": plugins,
             "groups": self._list_groups(),
             "default_group": self._get_default_group(),
@@ -960,7 +1244,7 @@ class ServerRuntime:
             "returns": spec.get("returns", ""),
             "notes": spec.get("notes", ""),
             "read_only": read_only,
-            "requires_approval_for_ai": bool(self.approval_mode == "per_action" and not read_only and not name.startswith("approval.")),
+            "requires_approval_for_ai": bool(self.approval_decision(name, spec.get("example") or {}).get("requires_approval")),
             "approval_decision_only_roles": ["human", "ai_approval"] if approval_decision else [],
         }
         if detail:
@@ -1348,6 +1632,8 @@ class ServerRuntime:
                 "actions": sorted(KNOWN_ACTIONS),
                 "read_only_actions": sorted(READ_ONLY_ACTIONS),
                 "approval_mode": self.approval_mode,
+                "approval_policy": self.approval_policy(),
+                "approval_modes": [item["value"] for item in APPROVAL_MODES],
                 "approval_exempt_prefix": "approval.",
                 "help": {
                     "categories": "ai.help.categories",
@@ -1356,17 +1642,22 @@ class ServerRuntime:
                     "plugins": "plugin.list / plugin.help / plugin.help.get",
                     "usage": "Call ai.help.categories, then ai.help.tools for a category, then ai.help.get for exact args and examples. Use ai.help.tools category=plugin_tools for target plugin tools.",
                 },
-                "note": "Human token bypasses approval policy; AI worker token has the same control-plane operations as humans except approval decisions and is governed by approval mode.",
+                "note": "Human token bypasses approval policy; AI worker token has the same control-plane operations as humans except approval decisions and is governed by approval mode plus granular read-only/action/plugin exceptions.",
                 "roles": {
                     "human": "Web/local operator token; always allowed without approval.",
-                    "ai": "AI worker token; full control-plane operation access subject to all_allow or per_action, cannot decide approvals.",
+                    "ai": "AI worker token; full control-plane operation access subject to approval mode, read-only toggles, allowed actions and allowed plugins; cannot decide approvals.",
                     "ai_approval": "AI approval token; can approve/reject AI operations.",
                 },
             }
         if action == "server.config.get":
-            return {"approval_mode": self.approval_mode}
+            return {"approval_mode": self.approval_mode, "approval_policy": self.approval_policy()}
         if action == "server.config.set":
-            return {"approval_mode": self.set_approval_mode(str(args.get("approval_mode", "per_action")))}
+            mode = str(args.get("approval_mode", self.approval_mode))
+            policy_keys = {"approval_policy", "allow_read_only_actions", "allow_read_only_plugins", "allowed_actions", "allowed_plugins"}
+            if any(key in args for key in policy_keys):
+                patch = args.get("approval_policy") if isinstance(args.get("approval_policy"), dict) else args
+                return self.set_approval_policy(mode=mode, patch=patch)
+            return {"approval_mode": self.set_approval_mode(mode), "approval_policy": self.approval_policy()}
         if action == "server.report":
             module = self.plugins.load_module("server", "server_report")
             handler = getattr(module, "handle", None)
@@ -1821,6 +2112,18 @@ class ServerRuntime:
             return self._list_approvals(status=args.get("status"), redact=actor != "human")
         if action == "approval.pending":
             return self._list_approvals(status="pending", redact=actor != "human")
+        if action == "approval.history":
+            return self._approval_history(args, redact=actor != "human")
+        if action == "approval.policy.get":
+            return self.approval_policy_snapshot()
+        if action == "approval.policy.set":
+            patch = args.get("approval_policy") if isinstance(args.get("approval_policy"), dict) else (
+                args.get("policy") if isinstance(args.get("policy"), dict) else args
+            )
+            return self.set_approval_policy(
+                mode=str(args.get("approval_mode") or args.get("mode") or self.approval_mode),
+                patch=patch,
+            )
         if action == "approval.show":
             approval_id = str(args.get("approval_id", ""))
             record = self.store.read_json(f"approvals/{approval_id}.json")
@@ -1828,12 +2131,13 @@ class ServerRuntime:
                 raise RuntimeErrorBase("approval not found")
             return self._redact_secrets(record) if actor != "human" else record
         if action == "approval.approve":
-            return await self._approve_approval(str(args.get("approval_id", "")), actor)
+            return await self._approve_approval(str(args.get("approval_id", "")), actor, via="single")
         if action == "approval.reject":
             return self._reject_approval(
                 str(args.get("approval_id", "")),
                 suggestion=str(args.get("suggestion", args.get("reason", "")) or "").strip(),
                 actor=actor,
+                via="single",
             )
         if action == "approval.approve_all":
             return await self._approve_all_approvals(actor)
@@ -2334,27 +2638,136 @@ class ServerRuntime:
                 out.append(self._redact_secrets(record) if redact else record)
         return sorted(out, key=lambda item: item.get("created_at", ""), reverse=True)
 
+    def _approval_history(self, args: dict | None = None, redact: bool = False) -> dict:
+        """Return paginated approval audit history with approver identity."""
+        args = args or {}
+        records = []
+        counts = {"all": 0, "processed": 0, "pending": 0, "approved": 0, "rejected": 0, "failed": 0}
+        for path in self.store.list_files("approvals", "*.json"):
+            record = self.store.read_json(f"approvals/{path.name}")
+            if not record:
+                continue
+            records.append(record)
+            counts["all"] += 1
+            state = str(record.get("status") or "")
+            if state in counts:
+                counts[state] += 1
+            if state in {"approved", "rejected", "failed"}:
+                counts["processed"] += 1
+        requested_status = str(args.get("status") or "processed").strip().lower()
+        if requested_status in {"", "history", "processed"}:
+            allowed_statuses = {"approved", "rejected", "failed"}
+            requested_status = "processed"
+        elif requested_status == "all":
+            allowed_statuses = None
+        else:
+            allowed_statuses = {requested_status}
+        approver_filter = str(args.get("approver") or "").strip().lower()
+        query = str(args.get("q") or args.get("query") or "").strip().lower()
+        filtered = []
+        for record in records:
+            state = str(record.get("status") or "")
+            if allowed_statuses is not None and state not in allowed_statuses:
+                continue
+            resolved_by = str(record.get("approved_by") or record.get("rejected_by") or "")
+            if approver_filter and resolved_by.lower() != approver_filter:
+                continue
+            if query:
+                haystack = " ".join([
+                    str(record.get("id") or ""),
+                    str(record.get("action") or ""),
+                    str(record.get("note") or ""),
+                    str(record.get("actor") or ""),
+                    resolved_by,
+                    str(record.get("approved_via") or record.get("rejected_via") or ""),
+                    json.dumps(record.get("args") or {}, ensure_ascii=False, default=str),
+                ]).lower()
+                if query not in haystack:
+                    continue
+            filtered.append(record)
+        filtered.sort(
+            key=lambda item: (
+                str(item.get("resolved_at") or item.get("created_at") or ""),
+                str(item.get("id") or ""),
+            ),
+            reverse=True,
+        )
+        try:
+            page_size = int(args.get("page_size") or args.get("limit") or 50)
+        except (TypeError, ValueError):
+            page_size = 50
+        page_size = max(1, min(page_size, 200))
+        total = len(filtered)
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        try:
+            page = int(args.get("page") or 1)
+        except (TypeError, ValueError):
+            page = 1
+        page = max(1, min(page, total_pages))
+        start = (page - 1) * page_size
+        page_items = []
+        for record in filtered[start:start + page_size]:
+            item = dict(record)
+            item["resolved_by"] = str(record.get("approved_by") or record.get("rejected_by") or "")
+            item["handled_via"] = str(record.get("approved_via") or record.get("rejected_via") or "")
+            page_items.append(self._redact_secrets(item) if redact else item)
+        approvers = sorted({
+            str(item.get("approved_by") or item.get("rejected_by") or "")
+            for item in records
+            if item.get("approved_by") or item.get("rejected_by")
+        })
+        return {
+            "items": page_items,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": total_pages,
+            "has_prev": page > 1,
+            "has_next": page < total_pages,
+            "status": requested_status,
+            "counts": counts,
+            "page_sizes": [10, 20, 50, 100, 150, 200],
+            "approvers": approvers,
+        }
+
     async def _approve_all_approvals(self, approver_actor: str = "human") -> dict:
         pending = self._list_approvals(status="pending")
         results = []
         for record in pending:
             try:
-                results.append(await self._approve_approval(record["id"], approver_actor))
+                results.append(await self._approve_approval(record["id"], approver_actor, via="approve_all"))
             except Exception as exc:
                 results.append({"id": record.get("id"), "status": "error", "error": str(exc)})
-        return {"approved": len([r for r in results if r.get("status") == "approved"]), "results": results}
+        approved_ids = [str(r.get("id") or "") for r in results if r.get("status") == "approved"]
+        failed_ids = [str(r.get("id") or "") for r in results if r.get("status") != "approved"]
+        return {
+            "approved": len(approved_ids),
+            "failed": len(failed_ids),
+            "approved_ids": approved_ids,
+            "failed_ids": failed_ids,
+            "approved_by": approver_actor,
+            "via": "approve_all",
+            "results": results,
+        }
 
     def _reject_all_approvals(self, approver_actor: str = "human") -> dict:
         pending = self._list_approvals(status="pending")
         results = []
         for record in pending:
             try:
-                results.append(self._reject_approval(record["id"], actor=approver_actor))
+                results.append(self._reject_approval(record["id"], actor=approver_actor, via="reject_all"))
             except Exception as exc:
                 results.append({"id": record.get("id"), "status": "error", "error": str(exc)})
-        return {"rejected": len([r for r in results if r.get("status") == "rejected"]), "results": results}
+        rejected_ids = [str(r.get("id") or "") for r in results if r.get("status") == "rejected"]
+        return {
+            "rejected": len(rejected_ids),
+            "rejected_ids": rejected_ids,
+            "rejected_by": approver_actor,
+            "via": "reject_all",
+            "results": results,
+        }
 
-    async def _approve_approval(self, approval_id: str, approver_actor: str = "human") -> dict:
+    async def _approve_approval(self, approval_id: str, approver_actor: str = "human", via: str = "single") -> dict:
         with self._lock:
             record = self.store.read_json(f"approvals/{approval_id}.json")
             if not record:
@@ -2365,6 +2778,7 @@ class ServerRuntime:
                 raise RuntimeErrorBase("an AI approval token cannot approve its own operation")
             record["status"] = "approving"
             record["approved_by"] = approver_actor
+            record["approved_via"] = str(via or "single")
             record["resolved_at"] = now_iso()
             self.store.write_json(f"approvals/{approval_id}.json", record)
         try:
@@ -2382,7 +2796,7 @@ class ServerRuntime:
         self.store.event("approval.approved", {"approval_id": approval_id, "action": record["action"], "actor": approver_actor})
         return record
 
-    def _reject_approval(self, approval_id: str, suggestion: str = "", actor: str = "human") -> dict:
+    def _reject_approval(self, approval_id: str, suggestion: str = "", actor: str = "human", via: str = "single") -> dict:
         with self._lock:
             record = self.store.read_json(f"approvals/{approval_id}.json")
             if not record:
@@ -2392,6 +2806,7 @@ class ServerRuntime:
             record["status"] = "rejected"
             record["suggestion"] = suggestion
             record["rejected_by"] = actor
+            record["rejected_via"] = str(via or "single")
             record["resolved_at"] = now_iso()
             self.store.write_json(f"approvals/{approval_id}.json", record)
         self.store.event("approval.rejected", {"approval_id": approval_id, "action": record["action"], "suggestion": suggestion, "actor": actor})

@@ -233,7 +233,7 @@ def _dns_exchange(outer):
         raise RuntimeError("invalid DNS response header")
     count = int(pieces[1])
     index = int(pieces[2])
-    if count < 1 or count > 256 or index != 0:
+    if count < 1 or count > 512 or index != 0:
         raise RuntimeError("invalid DNS response chunk metadata")
     chunks = {0: pieces[3]}
     for index in range(1, count):

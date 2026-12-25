@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "summary": "通过 Windows EnumProcesses / QueryFullProcessImageNameW 列出当前进程 PID 和可执行文件名。",
+  "summary": "以 Windows tasklist 风格列出当前进程，包含 Image Name、PID、Session Name、Session#、Mem Usage，并按父子关系生成进程树缩进展示。",
   "usage": "wps",
-  "notes": "只读操作。",
+  "notes": "只读操作；无法读取内存的系统进程显示 N/A。输出列与 tasklist 类似，进程树通过 Image Name 列中的 |-- / \\-- 前缀表示。",
   "args": [],
   "examples": [
     "ps",
@@ -14,7 +14,7 @@
       "module": "system",
       "module_label": "系统",
       "label": "进程列表",
-      "description": "列出当前主机上的进程。",
+      "description": "按 tasklist 风格列出进程，包含会话、内存占用和进程树。",
       "order": 20,
       "command_template": "ps",
       "fixed_args": {},

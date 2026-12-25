@@ -5,7 +5,7 @@
 ## Roles and two-token approval boundary
 
 - **Human/Web token**: full operator access; bypasses approval policy.
-- **AI worker token**: performs all non-approval control-plane operations available to humans, including Beacon edits, groups, tasks/scripts, payloads, payload Python templates, plugin creation/editing/hot reload, listeners, proxy, files and maintenance. In `per_action` mode write actions return `approval_required`.
+- **AI worker token**: performs all non-approval control-plane operations available to humans, including Beacon edits, groups, tasks/scripts, payloads, payload Python templates, plugin creation/editing/hot reload, listeners, proxy, files and maintenance. Approval policy supports `all_allow`, `read_only`, `per_action` and `custom`; unmatched write actions return `approval_required`. Inspect options with `approval.policy.get` and configure read-only toggles, allowed actions and allowed plugins with `approval.policy.set`.
 - **AI approval token**: approves or rejects AI worker operations; cannot approve its own operation.
 
 AI workers must not decide approvals, and must not use the human token. Server startup rotates `data/server_token.txt`, `data/ai_token.txt` and `data/ai_approval_token.txt`; `token_file` in `config.json` reads the current token on every invocation. The local Web path token rotates on Web startup.

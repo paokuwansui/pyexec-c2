@@ -88,7 +88,8 @@ class PluginLoader:
                 if task_arg and task_arg != pitem["name"]:
                     pitem["task_arg"] = task_arg
                 params.append(pitem)
-            item["params"] = params
+            if params:
+                item["params"] = params
             if quick.get("fixed_args"):
                 item["fixed_args"] = quick["fixed_args"]
             compact.append(item)

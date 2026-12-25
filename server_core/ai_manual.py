@@ -47,7 +47,7 @@ Content-Type: application/json
 - AI Worker Token：AI 操作角色。除审批决策外，人类可用的控制面操作 AI 均可调用，包括 Beacon 编辑、分组、任务与脚本、载荷与模板编辑、插件创建/编辑/热加载、监听器、代理、文件、维护清理等；写操作按审批策略执行。
 - AI Approval Token：独立审批角色，只负责批准/拒绝 AI Worker 的操作；不能批准自己创建的操作。
 - 两个 Token 必须分离：AI Worker 不得调用 approval.approve / approval.reject / approval.approve_all / approval.reject_all；AI 也不得使用 Human Token。
-- all_allow：AI Worker 写操作直接执行。per_action：写操作进入审批队列，由 Human 或 AI Approval Token 决定，批准后服务端执行原 Action。
+- 审批模式：all_allow（全部自动放行）、read_only（只读 API/只读插件自动放行）、per_action（写操作逐条审批）、custom（自定义）。可用 approval.policy.get 查看可勾选的功能 Action 与目标插件，由 Human 用 approval.policy.set 设置只读开关、allowed_actions 与 allowed_plugins 例外；未命中例外的写操作进入审批队列，由 Human 或 AI Approval Token 决定，批准后服务端执行原 Action。
 - 内置 Agent 每次 c2_action 必须提供 note，简明说明做什么、为什么、预期结果；note 仅用于审批，不下发目标。
 - 收到 approval_required 时等待结果，不要重复提交同一写操作；被拒绝后按建议修改再执行。
 - Token 等同控制面钥匙：不要输出、转发、写入报告或提交 Token。服务端启动会轮换三个 Token 并写入 data/server_token.txt、data/ai_token.txt、data/ai_approval_token.txt；Web 路径 Token 每次 Web 启动轮换。

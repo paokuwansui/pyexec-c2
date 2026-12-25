@@ -51,8 +51,8 @@ ACTION_SPECS = {
     # ---------------- server ----------------
     "server.status": S("server", "读取服务端状态、工作目录、审批模式和当前监听/插件摘要。", [], {}, "服务状态对象。"),
     "server.capabilities": S("server", "读取当前实例支持的全部 Action、只读 Action、角色权限和帮助查询入口。", [], {}, "能力清单。", "工具/参数不确定时先调用它和 ai.help.*。"),
-    "server.config.get": S("server", "读取服务端配置（当前主要返回审批模式）。", [], {}, "配置对象。"),
-    "server.config.set": S("server", "切换审批模式 all_allow / per_action。", [A("approval_mode", "all_allow 或 per_action", True)], {"approval_mode": "per_action"}, "更新后的配置。", "高影响设置，AI 调用需审批。"),
+    "server.config.get": S("server", "读取服务端配置（审批模式与详细审批策略）。", [], {}, "配置对象。"),
+    "server.config.set": S("server", "切换审批模式，可同时保存只读开关、功能例外与插件例外。", [A("approval_mode", "all_allow / read_only / per_action / custom", True), A("approval_policy", "可选审批策略对象")], {"approval_mode": "per_action", "approval_policy": {"allow_read_only_actions": True, "allow_read_only_plugins": False, "allowed_actions": [], "allowed_plugins": []}}, "更新后的配置。", "高影响设置，AI 调用需审批。"),
     "server.report": S("server", "执行服务端报告插件并返回报告内容。", [A("args", "报告插件参数（可选）", False, "object", {})], {}, "报告结果。"),
     "audit.tail": S("server", "读取最近审计事件。", [A("limit", "返回条数，默认 200", False, "integer", 200)], {"limit": 100}, "事件列表。"),
     "ui.snapshot": S("server", "读取紧凑仪表盘快照（服务、Beacon、监听器、任务、审批、分组、自动命令等）。", [], {}, "仪表盘紧凑对象。", "适合一次获取全局状态；AI 读取时敏感字段自动脱敏。"),
@@ -181,8 +181,11 @@ ACTION_SPECS = {
 
     # ---------------- approvals ----------------
     "approval.pending": S("approvals", "列出待审批操作。", [], {}, "待审批列表。", "AI Worker 只读查看；决策必须使用 Human Token 或 AI Approval Token。"),
-    "approval.list": S("approvals", "列出审批历史。", [A("status", "pending/approved/rejected/failed/all")], {"status": "all"}, "审批列表。"),
+    "approval.list": S("approvals", "列出审批记录（兼容旧接口，未分页）。", [A("status", "pending/approved/rejected/failed/all")], {"status": "all"}, "审批列表。"),
+    "approval.history": S("approvals", "分页查询审批历史，保留审批身份、单条/批量处理方式与处理时间。", [A("status", "processed/approved/rejected/failed/pending/all，默认 processed"), A("page", "页码，从 1 开始", False, "integer", 1), A("page_size", "每页条数，默认 50，可选 10/20/50/100/150/200，最大 200", False, "integer", 50), A("approver", "按审批身份过滤，如 human / ai_approval"), A("q", "按动作、ID、备注、参数关键词过滤")], {"status": "processed", "page": 1, "page_size": 50}, "审批历史分页对象（items/total/page/page_size/total_pages/counts）。", "已放行/已拒绝/失败记录保留 approved_by/rejected_by、approved_via/rejected_via、resolved_at；AI 读取时敏感参数自动脱敏。"),
     "approval.show": S("approvals", "读取单个审批记录。", [A("approval_id", "审批 ID", True)], {"approval_id": "appr_xxx"}, "审批详情。"),
+    "approval.policy.get": S("approvals", "读取详细审批策略：模式、只读开关、功能例外 Action 列表、插件例外列表及可勾选的功能/插件目录。", [], {}, "审批策略快照。"),
+    "approval.policy.set": S("approvals", "保存详细审批策略：支持 all_allow / read_only / per_action / custom 模式、只读自动通过开关、按功能 Action 勾选免审批、按目标插件勾选免审批。", [A("approval_mode", "all_allow/read_only/per_action/custom", True), A("approval_policy", "对象：allow_read_only_actions、allow_read_only_plugins、allowed_actions、allowed_plugins", False, "object")], {"approval_mode": "per_action", "approval_policy": {"allow_read_only_actions": True, "allow_read_only_plugins": False, "allowed_actions": ["server.status"], "allowed_plugins": ["ls"]}}, "保存后的审批模式与策略。", "Human 直接保存；AI 调用属于写操作，按当前策略决定是否进入审批。"),
     "approval.approve": S("approvals", "批准待审批操作并执行原 Action。", [A("approval_id", "审批 ID", True)], {"approval_id": "appr_xxx"}, "已执行审批记录。", "仅 Human Token 或 AI Approval Token 可调用；AI Worker 无权调用。"),
     "approval.reject": S("approvals", "拒绝待审批操作并可返回建议（suggestion，reason 为兼容别名）。", [A("approval_id", "审批 ID", True), A("suggestion", "给 AI Worker 的修改建议"), A("reason", "suggestion 的兼容别名")], {"approval_id": "appr_xxx", "suggestion": "先确认 Beacon 在线"}, "拒绝记录。", "仅 Human Token 或 AI Approval Token 可调用。"),
     "approval.approve_all": S("approvals", "批准全部待审批操作。", [], {}, "批准汇总。", "仅 Human Token 或 AI Approval Token。"),
@@ -277,7 +280,7 @@ FEATURE_SPECS = {
         "生成注册载荷或一次性载荷，覆盖回连地址/端口/URL，管理下载投递方法、轮换、TTL、混淆和撤销。",
         ["data_plane.get", "listener.list", "payload.template.list", "payload.generate_registration", "payload.generate_onetime", "payload.list", "payload.show", "payload.rotate", "payload.ttl", "payload.obfuscate", "payload.revoke"],
         ["data_plane.get 确认 listening", "listener.list 选择监听器并 payload.template.list 选择模板", "调用 payload.generate_registration / payload.generate_onetime", "保存返回的载荷 ID/交付方法；后续用 rotate/ttl/obfuscate/revoke 管理"],
-        notes="public_host 支持 IP、host:port、[IPv6]:port 或完整 URL；完整 URL 同时覆盖协议、主机、端口和路径。直接 Echo 与 /p/<token> 下载内容使用单行自解码包装 import base64,zlib;exec(zlib.decompress(base64.b64decode(\"...\")))；AI 读取列表/详情时敏感字段脱敏。",
+        notes="public_host 支持 IP、host:port、[IPv6]:port 或完整 URL；完整 URL 同时覆盖协议、主机、端口和路径。直接 Echo 与 /p/<token> 下载内容使用单行自解码包装：先解码并 compile，删除压缩/源码缓冲后 exec 到隔离命名空间；插件/脚本/阶段二/协议升级/引导验证执行后清理源码与临时编译对象，仅保留后台线程仍需要的函数作用域；AI 读取列表/详情时敏感字段脱敏。",
     ),
     "payload-python-templates": F(
         "payload-python-templates", "载荷 Python 模板编辑与自定义", "deploy",
@@ -366,9 +369,9 @@ FEATURE_SPECS = {
     "approval-queue": F(
         "approval-queue", "审批队列与双 Token 决策", "approvals",
         "查看 AI Worker 写操作审批记录，由 Human 或独立 AI Approval Token 批准/拒绝并执行原操作。",
-        ["approval.pending", "approval.list", "approval.show", "approval.approve", "approval.reject", "approval.approve_all", "approval.reject_all"],
-        ["approval.pending/list 查看待审批", "approval.show 查看动作和参数", "Human 或 AI Approval Token 调用 approval.approve/reject", "批准后服务端执行原 Action，结果写入审批记录"],
-        notes="AI Worker 不能调用审批决策；AI Approval Token 不能批准自己创建的审批。per_action 模式生效。",
+        ["approval.pending", "approval.list", "approval.history", "approval.policy.get", "approval.policy.set", "approval.show", "approval.approve", "approval.reject", "approval.approve_all", "approval.reject_all"],
+        ["approval.pending 查看待审批队列", "approval.history 按页查看审批历史与放行身份", "approval.policy.get 查看当前审批模式与可勾选功能/插件", "approval.policy.set 设置全部放行/只读自动放行/逐条审批/自定义，并勾选免审批 Action 与插件", "approval.show 查看动作、参数与处理结果", "Human 或 AI Approval Token 调用 approval.approve/reject 或 approve_all/reject_all", "批准/拒绝后记录进入审批历史，保留审批身份、处理方式和处理时间供后续查看"],
+        notes="AI Worker 不能调用审批决策；AI Approval Token 不能批准自己创建的审批。模式支持 all_allow（全部放行）、read_only（只读自动放行）、per_action（逐条审批）和 custom（自定义）；只读 API/只读插件开关、功能 Action 勾选和插件勾选共同决定自动放行范围。批量放行写入 approved_by、approved_via=approve_all 与 resolved_at；单条放行写入 approved_via=single。",
     ),
     "audit-and-maintenance": F(
         "audit-and-maintenance", "服务状态、审计与维护清理", "system",

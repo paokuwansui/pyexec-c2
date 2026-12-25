@@ -25,6 +25,9 @@ _PLUGIN_ALIASES = {
     "masquerade": "processhide",
     "lmasquerade": "lprocesshide",
     "wmasquerade": "wprocesshide",
+    "nic": "netif",
+    "ipconfig": "netif",
+    "ifconfig": "netif",
 }
 
 
@@ -96,7 +99,7 @@ class TaskEngine:
         original_plugin = plugin
         if source is None:
             plugin = self.resolve_plugin(beacon_id, plugin)
-            source = self.pipeline_source_for_plugin(plugin)
+            source = self.pipeline_source_for_plugin(plugin, self._beacon_platform(beacon_id))
             self._validate_plugin_platform(beacon_id, plugin, source)
             source_type = "plugin"
         inline_removed = 0
@@ -180,6 +183,11 @@ class TaskEngine:
                 return True
         return False
 
+    def _beacon_platform(self, beacon_id: str) -> str:
+        record = self.store.read_json(f"beacons/{beacon_id}/beacon.json", default={}) or {}
+        platform = str((record or {}).get("platform") or "").strip().lower()
+        return platform if platform in {"linux", "windows"} else ""
+
     def resolve_plugin(self, beacon_id: str, plugin: str) -> str:
         if not plugin or plugin.startswith("control."):
             return plugin
@@ -216,19 +224,35 @@ class TaskEngine:
             raise TaskError("plugin delivery source must be ASCII-only")
         return delivered
 
-    def pipeline_source_for_plugin(self, plugin: str) -> str:
-        # Plugin names use Linux command names; nested module paths such as
-        # common/mkdir are also accepted.
+    def pipeline_source_for_plugin(self, plugin: str, platform: str = "") -> str:
+        # Plugin names use command names; nested module paths such as
+        # common/mkdir are also accepted.  When a platform is known, prefer
+        # that platform's implementation so plugins that share the same
+        # command name (for example Linux/Windows curl) resolve correctly.
         candidates = [plugin, plugin.replace(".", "/"), plugin.replace(".", "_")]
         roots = [self.store.root.parent / "implant_plugins"]
-        for candidate in candidates:
-            for root in roots:
-                for path in root.rglob("*.py"):
-                    rel = path.relative_to(root).as_posix()
-                    stem = rel[:-3]
-                    if candidate in {stem, path.stem, path.name}:
-                        source = path.read_text(encoding="utf-8")
-                        return self._ascii_plugin_delivery_source(source, path.stem)
+        platform = str(platform or "").strip().lower()
+
+        def find(only_platform: bool):
+            for candidate in candidates:
+                for root in roots:
+                    for path in sorted(root.rglob("*.py")):
+                        rel = path.relative_to(root).as_posix()
+                        if only_platform and platform and not (
+                            rel.startswith(platform + "/") or rel.startswith("common/") or "/" not in rel
+                        ):
+                            continue
+                        stem = rel[:-3]
+                        if candidate in {stem, path.stem, path.name}:
+                            return path
+            return None
+
+        path = find(True) if platform else None
+        if path is None:
+            path = find(False)
+        if path is not None:
+            source = path.read_text(encoding="utf-8")
+            return self._ascii_plugin_delivery_source(source, path.stem)
         raise TaskError(f"implant plugin not found: {plugin}")
 
     def create_script_task(self, beacon_id: str, source: str, args: dict | None = None) -> dict:

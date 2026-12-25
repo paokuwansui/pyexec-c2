@@ -21,6 +21,10 @@ runtime/*
 !runtime/.gitkeep
 clients/local_data/*
 !clients/local_data/.gitkeep
+# Preserve the operator-authored red-team notebook payload only.
+!clients/local_data/notebooks/
+clients/local_data/notebooks/*
+!clients/local_data/notebooks/notebooks.json
 
 # Real local configuration and secrets; keep only sanitized examples
 config/*

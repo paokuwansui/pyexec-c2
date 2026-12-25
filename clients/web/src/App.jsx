@@ -346,7 +346,7 @@ function CockpitHud({ beacons, taskSummary, listeners, approvalSummary, status }
     <div className="hud-status">
       <div><span>SYS STATUS</span><strong className="hud-ok">NOMINAL</strong></div>
       <div><span>APPROVAL GATE</span><strong className={pending ? 'hud-warn' : 'hud-ok'}>{pending ? `${pending} PENDING` : 'CLEAR'}</strong></div>
-      <div><span>COMMAND MODE</span><strong>{status?.approval_mode === 'per_action' ? 'PER ACTION' : 'ALL ALLOW'}</strong></div>
+      <div><span>COMMAND MODE</span><strong>{approvalModeHudLabel(status?.approval_mode)}</strong></div>
       <div><span>ENCRYPTION</span><strong className="hud-ok">AEAD ACTIVE</strong></div>
     </div>
   </section>
@@ -837,7 +837,7 @@ function Overview({ status, beacons, groups, globalAuto, defaultGroup, taskSumma
       <div className="metric"><span>Beacon</span><strong>{visibleBeacons.length}</strong><small>{visibleBeacons.filter(b => b.status === 'online').length} online · {stashedBeacons.length} 收纳</small></div>
       <div className="metric"><span>监听器</span><strong>{status?.listeners ?? 0}</strong><small>协议插件</small></div>
       <div className="metric"><span>任务</span><strong>{Number(taskSummary?.total || 0)}</strong><small>{Number(taskSummary?.active || 0)} active</small></div>
-      <div className="metric"><span>审批模式</span><strong className="small-value">{status?.approval_mode === 'per_action' ? '逐条审批' : '全部放行'}</strong><small>审计开启</small></div>
+      <div className="metric"><span>审批模式</span><strong className="small-value">{approvalModeLabel(status?.approval_mode)}</strong><small>审计开启</small></div>
     </div>
     {fleetMsg && <Banner text={fleetMsg} />}
     <Panel title={showStashed ? '收纳区' : 'Beacon'} eyebrow={showStashed ? 'STASHED BEACONS' : 'FLEET'} right={<div className="quick-buttons"><select value={groupFilter} onChange={e => setGroupFilter(e.target.value)}><option value="all">全部 Beacon</option>{groups.map(group => <option key={group.id} value={group.id}>{group.name} ({group.beacon_ids?.length || 0})</option>)}</select><button className={showStashed ? 'primary' : 'ghost'} onClick={() => setShowStashed(v => !v)}>{showStashed ? '返回 Beacon' : `收纳区 ${stashedBeacons.length}`}</button></div>} className="beacon-table">
@@ -1485,11 +1485,89 @@ function parseCommandLine(line) {
   return { tokens, rawRest }
 }
 
+function parseCurlArgs(rest) {
+  const args = { headers: [], data: [] }
+  const urls = []
+  const unknown = []
+  const listKeys = new Set(['headers', 'data'])
+  const numberKeys = new Set(['connect_timeout', 'max_time', 'max_redirects', 'max_bytes'])
+  const setValue = (key, value) => {
+    if (listKeys.has(key)) args[key].push(String(value))
+    else if (numberKeys.has(key)) {
+      const numeric = Number(value)
+      if (Number.isFinite(numeric)) args[key] = numeric
+    } else args[key] = String(value)
+  }
+  const shortValue = { o: 'output', T: 'upload_file', X: 'request', H: 'headers', d: 'data', u: 'user', A: 'user_agent', e: 'referer', m: 'max_time' }
+  const shortBool = { O: 'remote_name', G: 'get', I: 'head', i: 'include_headers', L: 'follow', k: 'insecure', s: 'silent', f: 'fail', v: 'verbose', S: 'show_error' }
+  const longValue = {
+    '--output': 'output', '--upload-file': 'upload_file', '--request': 'request',
+    '--header': 'headers', '--data': 'data', '--data-raw': 'data', '--data-binary': 'data',
+    '--data-urlencode': 'data', '--url': 'url', '--user': 'user', '--user-agent': 'user_agent',
+    '--referer': 'referer', '--max-time': 'max_time', '--connect-timeout': 'connect_timeout',
+    '--max-redirs': 'max_redirects', '--cacert': 'cacert', '--max-bytes': 'max_bytes',
+  }
+  const longBool = {
+    '--remote-name': 'remote_name', '--get': 'get', '--head': 'head',
+    '--include': 'include_headers', '--location': 'follow', '--insecure': 'insecure',
+    '--silent': 'silent', '--fail': 'fail', '--verbose': 'verbose',
+  }
+  for (let i = 0; i < rest.length; i += 1) {
+    const token = rest[i]
+    if (!token) continue
+    if (token === '--') { urls.push(...rest.slice(i + 1)); break }
+    if (token.startsWith('--')) {
+      const equals = token.indexOf('=')
+      const name = (equals >= 0 ? token.slice(0, equals) : token).toLowerCase()
+      let value = equals >= 0 ? token.slice(equals + 1) : undefined
+      if (longBool[name]) { args[longBool[name]] = true; continue }
+      if (longValue[name]) {
+        if (value === undefined) value = rest[++i]
+        if (value === undefined) { unknown.push(name); continue }
+        setValue(longValue[name], value)
+        continue
+      }
+      unknown.push(name)
+      continue
+    }
+    if (token.startsWith('-') && token.length > 1) {
+      const chars = token.slice(1)
+      let pos = 0
+      while (pos < chars.length) {
+        const ch = chars[pos]
+        pos += 1
+        if (shortBool[ch]) { args[shortBool[ch]] = true; continue }
+        if (shortValue[ch]) {
+          let value = chars.slice(pos)
+          pos = chars.length
+          if (value === '') {
+            value = rest[++i]
+            if (value === undefined) { unknown.push('-' + ch); break }
+          }
+          setValue(shortValue[ch], value)
+          break
+        }
+        unknown.push('-' + ch)
+      }
+      continue
+    }
+    urls.push(token)
+  }
+  if (urls.length) args.url = urls[0]
+  if (!args.headers.length) delete args.headers
+  if (!args.data.length) delete args.data
+  if (unknown.length) args.unknown = Array.from(new Set(unknown))
+  return args
+}
+
 function commandArgs(cmdline, defaultPath) {
   const { tokens, rawRest } = parseCommandLine(cmdline)
   const cmd = tokens[0] || ''
   const rest = tokens.slice(1)
   const args = {}
+  if (['curl', 'lcurl', 'wcurl'].includes(cmd.toLowerCase())) {
+    return { cmd: 'curl', args: parseCurlArgs(rest) }
+  }
   if (cmd === 'lexec' || cmd === 'exec' || cmd === 'powershell') {
     args.command = rawRest
     return { cmd, args }
@@ -1708,6 +1786,11 @@ const COMMAND_HELP = {
   'luname': { args: '', placeholder: '' },
   'lps': { args: '', placeholder: '' },
   'lnetstat': { args: '', placeholder: '' },
+  'netif': { args: '', placeholder: '' },
+  'lnetif': { args: '', placeholder: '' },
+  'wnetif': { args: '', placeholder: '' },
+  'ipconfig': { args: '', placeholder: '' },
+  'ifconfig': { args: '', placeholder: '' },
   'wps': { args: '', placeholder: '' },
   'wnetstat': { args: '', placeholder: '' },
   'tasks': { args: '', placeholder: '' },
@@ -1719,6 +1802,7 @@ const COMMAND_HELP = {
   'processhide': { args: 'new_name', placeholder: 'systemd / svchost.exe' },
   'portfwd': { args: 'listen_port target | stop <id> | list', placeholder: '8888 10.0.0.5:80 或 http://example.com:8080' },
   'memexec': { args: 'path|url [--timeout 60] [--mode path|url]', placeholder: 'C:/temp/program.exe 或 http://server/program.exe' },
+  'curl': { args: '[选项] URL', placeholder: 'curl -o /tmp/out.txt https://example.com 或 curl -T /tmp/a.txt https://example.com/upload/' },
 }
 
 function blobToBase64(blob) {
@@ -7922,7 +8006,7 @@ function ProxyManagerPage() {
           <label>对外访问主机<input value={form.socks_public_host} onChange={e => edit({ socks_public_host: e.target.value })} placeholder="客户端可访问的 IP 或域名" /></label>
           <label>最大并发连接<input type="number" min="1" max="65535" value={form.socks_max_connections} onChange={e => edit({ socks_max_connections: e.target.value })} /></label>
           <label>空闲超时（秒，0=不限制）<input type="number" min="0" max="86400" value={form.socks_idle_timeout_seconds} onChange={e => edit({ socks_idle_timeout_seconds: e.target.value })} /></label>
-          <label className="checkbox-line"><input type="checkbox" checked={Boolean(form.socks_auth_required)} onChange={e => edit({ socks_auth_required: e.target.checked })} /> 要求 SOCKS5 用户名/密码认证</label>
+          <label className="checkbox-line"><input type="checkbox" checked={Boolean(form.socks_auth_required)} onChange={e => edit({ socks_auth_required: e.target.checked })} /><span>要求 SOCKS5 用户名/密码认证</span></label>
           <label>用户名<input value={form.socks_username} onChange={e => edit({ socks_username: e.target.value })} placeholder="socks" /></label>
           <label>密码<div className="proxy-password-row"><input type={showPass ? 'text' : 'password'} value={form.socks_password} onChange={e => edit({ socks_password: e.target.value })} placeholder="代理密码" /><button className="ghost" onClick={() => setShowPass(v => !v)}>{showPass ? '隐藏' : '显示'}</button><button className="danger" onClick={resetPassword} disabled={busy}>重置密码</button></div></label>
           <label className="proxy-allowlist">来源 IP / CIDR 白名单<textarea rows={3} value={form.socks_allowlist} onChange={e => edit({ socks_allowlist: e.target.value })} placeholder="每行一个 CIDR，或 * 表示全部允许" /></label>
@@ -7951,7 +8035,7 @@ function ProxyManagerPage() {
           <label>握手超时（秒）<input type="number" min="1" max="60" value={form.handshake_timeout_seconds} onChange={e => edit({ handshake_timeout_seconds: e.target.value })} /></label>
           <label>流窗口大小（字节，默认 2 MiB；高延迟链路建议 2–4 MiB）<input type="number" min="16384" max="16777216" value={form.stream_window_bytes} onChange={e => edit({ stream_window_bytes: e.target.value })} /></label>
           <label>目标连接超时（秒）<input type="number" min="1" max="120" value={form.connect_timeout_seconds} onChange={e => edit({ connect_timeout_seconds: e.target.value })} /></label>
-          <label className="checkbox-line"><input type="checkbox" checked={Boolean(form.tunnel_tls_enabled)} onChange={e => edit({ tunnel_tls_enabled: e.target.checked })} /> 启用隧道 TLS（使用 config/server.crt + server.key，Beacon 校验 ca.crt）</label>
+          <label className="checkbox-line"><input type="checkbox" checked={Boolean(form.tunnel_tls_enabled)} onChange={e => edit({ tunnel_tls_enabled: e.target.checked })} /><span>启用隧道 TLS（使用 config/server.crt + server.key，Beacon 校验 ca.crt）</span></label>
           <label className="proxy-allowlist">允许的 Beacon 来源 IP / CIDR<textarea rows={3} value={form.tunnel_allowlist} onChange={e => edit({ tunnel_allowlist: e.target.value })} placeholder="每行一个 CIDR，或 * 表示全部允许" /></label>
         </div>
       </Panel>
@@ -8110,14 +8194,132 @@ function ProxyManagerPage() {
   </div>
 }
 
+const APPROVAL_STATUS_LABELS = { pending: '待审批', approving: '审批中', approved: '已放行', rejected: '已拒绝', failed: '执行失败' }
+const APPROVAL_IDENTITY_LABELS = { human: 'human · 人工操作员', ai_approval: 'ai_approval · AI 审批令牌', ai: 'ai · AI Worker', client: 'client', system: 'system' }
+const APPROVAL_VIA_LABELS = { single: '单条审批', approve_all: '全部放行', reject_all: '全部拒绝' }
+const APPROVAL_MODE_LABELS = { all_allow: '全部放行', read_only: '只读自动放行', per_action: '逐条审批', custom: '自定义' }
+const APPROVAL_MODE_HUD_LABELS = { all_allow: 'ALL ALLOW', read_only: 'READ ONLY AUTO', per_action: 'PER ACTION', custom: 'CUSTOM POLICY' }
+const APPROVAL_PAGE_SIZES = [10, 20, 50, 100, 150, 200]
+const APPROVAL_MODE_DESCRIPTIONS = {
+  all_allow: '所有 AI 操作自动通过，不进入待审批队列。',
+  read_only: '只读 API 与只读目标插件自动通过；写入、执行和高风险操作进入审批。',
+  per_action: '写操作逐条审批；可按功能和插件勾选明确的免审批例外。',
+  custom: '由只读开关、功能 Action 勾选与目标插件勾选共同决定免审批范围。',
+}
+function approvalModeLabel(value) { return APPROVAL_MODE_LABELS[value] || value || '逐条审批' }
+function approvalModeHudLabel(value) { return APPROVAL_MODE_HUD_LABELS[value] || String(value || 'PER ACTION').toUpperCase() }
+function approvalModeDescription(value) { return APPROVAL_MODE_DESCRIPTIONS[value] || APPROVAL_MODE_DESCRIPTIONS.per_action }
+
+function approvalStatusLabel(value) { return APPROVAL_STATUS_LABELS[value] || value || '—' }
+function approvalIdentityLabel(value) { return APPROVAL_IDENTITY_LABELS[value] || value || '—' }
+function approvalViaLabel(value) { return APPROVAL_VIA_LABELS[value] || value || '—' }
+function approvalStatusTone(value) { return value === 'pending' ? 'waiting' : value === 'approved' ? 'succeeded' : value === 'approving' ? 'starting' : 'failed' }
+
 function Approvals({ approvals, status, refresh }) {
-  const [filter, setFilter] = useState('pending')
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
   const [detail, setDetail] = useState(null)
   const [rejectAdvice, setRejectAdvice] = useState('')
-  const list = approvals.filter(a => filter === 'all' || a.status === filter)
-  const detailRecord = detail ? (approvals.find(a => a.id === detail.id) || detail) : null
+  const [historyItems, setHistoryItems] = useState([])
+  const [pendingPage, setPendingPage] = useState(1)
+  const [pendingPageSize, setPendingPageSize] = useState(50)
+  const [pendingJumpPage, setPendingJumpPage] = useState('')
+  const [historyPage, setHistoryPage] = useState(1)
+  const [historyPageSize, setHistoryPageSize] = useState(50)
+  const [historyStatus, setHistoryStatus] = useState('processed')
+  const [historyMeta, setHistoryMeta] = useState({ total: 0, page: 1, page_size: 50, total_pages: 1, counts: {}, page_sizes: APPROVAL_PAGE_SIZES })
+  const [historyBusy, setHistoryBusy] = useState(false)
+  const [jumpPage, setJumpPage] = useState('')
+  const [policyData, setPolicyData] = useState(null)
+  const [policyOpen, setPolicyOpen] = useState(false)
+  const [policyDraft, setPolicyDraft] = useState(null)
+  const [policyBusy, setPolicyBusy] = useState(false)
+  const [policyActionSearch, setPolicyActionSearch] = useState('')
+  const [policyPluginSearch, setPolicyPluginSearch] = useState('')
+
+  const pendingList = approvals.filter(a => a.status === 'pending')
+  const pendingTotal = pendingList.length
+  const pendingTotalPages = Math.max(1, Math.ceil(pendingTotal / pendingPageSize))
+  const currentPendingPage = Math.max(1, Math.min(pendingTotalPages, Number(pendingPage || 1)))
+  const pendingRowStart = (currentPendingPage - 1) * pendingPageSize
+  const pendingPageRows = pendingList.slice(pendingRowStart, pendingRowStart + pendingPageSize)
+  const pendingPageNumbers = []
+  const pendingWindowStart = Math.max(1, currentPendingPage - 2)
+  const pendingWindowEnd = Math.min(pendingTotalPages, pendingWindowStart + 4)
+  for (let pageNo = Math.max(1, pendingWindowEnd - 4); pageNo <= pendingWindowEnd; pageNo += 1) pendingPageNumbers.push(pageNo)
+  const detailRecord = detail ? (approvals.find(a => a.id === detail.id) || historyItems.find(a => a.id === detail.id) || detail) : null
+  const historyTotalPages = Math.max(1, Number(historyMeta.total_pages || 1))
+  const currentHistoryPage = Math.max(1, Math.min(historyTotalPages, Number(historyMeta.page || historyPage || 1)))
+  const historyCounts = historyMeta.counts || {}
+  const pageSizeOptions = historyMeta.page_sizes?.length ? historyMeta.page_sizes : APPROVAL_PAGE_SIZES
+  const pageNumbers = []
+  const windowStart = Math.max(1, currentHistoryPage - 2)
+  const windowEnd = Math.min(historyTotalPages, windowStart + 4)
+  for (let pageNo = Math.max(1, windowEnd - 4); pageNo <= windowEnd; pageNo += 1) pageNumbers.push(pageNo)
+  useEffect(() => {
+    if (pendingPage > pendingTotalPages) setPendingPage(pendingTotalPages)
+  }, [pendingPage, pendingTotalPages])
+  const currentPolicyMode = policyData?.approval_mode || status?.approval_mode || 'per_action'
+  const currentPolicy = policyData?.policy || { allow_read_only_actions: true, allow_read_only_plugins: false, allowed_actions: [], allowed_plugins: [] }
+  const policyCategories = Object.fromEntries((policyData?.categories || []).map(item => [item.id, item.title]))
+  const policyActions = policyData?.actions || []
+  const policyPlugins = policyData?.plugins || []
+  const actionQuery = policyActionSearch.trim().toLowerCase()
+  const pluginQuery = policyPluginSearch.trim().toLowerCase()
+  const filteredPolicyActions = policyActions
+    .filter(item => !actionQuery || item.name.toLowerCase().includes(actionQuery) || String(item.category || '').toLowerCase().includes(actionQuery) || String(policyCategories[item.category] || '').toLowerCase().includes(actionQuery))
+    .sort((left, right) => String(left.category || '').localeCompare(String(right.category || '')) || left.name.localeCompare(right.name))
+  const filteredPolicyPlugins = policyPlugins.filter(item => !pluginQuery || String(item.id || '').toLowerCase().includes(pluginQuery) || String(item.display_name || '').toLowerCase().includes(pluginQuery) || (item.commands || []).some(command => String(command).toLowerCase().includes(pluginQuery)))
+
+  const loadPolicy = useCallback(async () => {
+    try {
+      const data = await action('approval.policy.get')
+      setPolicyData(data)
+      return data
+    } catch (err) {
+      setMsg(`审批设置加载失败：${err.message}`)
+      return null
+    }
+  }, [])
+
+  const loadHistory = useCallback(async (page = historyPage, pageSize = historyPageSize, statusFilter = historyStatus) => {
+    setHistoryBusy(true)
+    try {
+      const data = await action('approval.history', { page, page_size: pageSize, status: statusFilter })
+      const nextPage = Math.max(1, Number(data?.page || 1))
+      setHistoryItems(data?.items || [])
+      setHistoryMeta({
+        total: Number(data?.total || 0),
+        page: nextPage,
+        page_size: Number(data?.page_size || pageSize),
+        total_pages: Math.max(1, Number(data?.total_pages || 1)),
+        counts: data?.counts || {},
+        page_sizes: data?.page_sizes || APPROVAL_PAGE_SIZES,
+      })
+      if (nextPage !== historyPage) setHistoryPage(nextPage)
+    } catch (err) {
+      setMsg(`审批历史加载失败：${err.message}`)
+    } finally {
+      setHistoryBusy(false)
+    }
+  }, [historyPage, historyPageSize, historyStatus])
+
+  useEffect(() => {
+    loadHistory(historyPage, historyPageSize, historyStatus)
+  }, [historyPage, historyPageSize, historyStatus, loadHistory])
+
+  useEffect(() => {
+    loadHistory(historyPage, historyPageSize, historyStatus)
+  }, [approvals])
+
+  useEffect(() => {
+    loadPolicy()
+  }, [loadPolicy])
+
+  useEffect(() => {
+    if (status?.approval_mode) loadPolicy()
+  }, [status?.approval_mode, loadPolicy])
+
   const approvalCommandText = (record) => {
     const args = record?.args || {}
     if (record?.action === 'task.create') {
@@ -8135,10 +8337,13 @@ function Approvals({ approvals, status, refresh }) {
       const result = await action(verb === 'approve' ? 'approval.approve' : 'approval.reject', payload)
       if (result?.status === 'approval_required') setMsg(`该操作自身需要审批：${result.approval?.id || ''}`)
       else {
-        setMsg(verb === 'approve' ? `已放行 ${id}` : (payload.suggestion ? `已拒绝并返回建议 ${id}` : `已拒绝 ${id}`))
+        const actor = result?.approved_by || result?.rejected_by || ''
+        setMsg(verb === 'approve' ? `已放行 ${id}，记录已进入审批历史，审批身份：${approvalIdentityLabel(actor || 'human')}` : `已拒绝 ${id}，记录已进入审批历史，审批身份：${approvalIdentityLabel(actor || 'human')}`)
         setDetail(null); setRejectAdvice('')
       }
       await refresh()
+      await loadHistory(verb === 'approve' ? 1 : currentHistoryPage, historyPageSize, historyStatus)
+      if (verb === 'approve') setHistoryPage(1)
     } catch (err) { setMsg(err.message) } finally { setBusy(false) }
   }
   const openDetail = (record) => { setDetail(record); setRejectAdvice('') }
@@ -8146,28 +8351,230 @@ function Approvals({ approvals, status, refresh }) {
     setBusy(true); setMsg('')
     try {
       const result = await action(verb === 'approve' ? 'approval.approve_all' : 'approval.reject_all')
-      setMsg(JSON.stringify(result))
-      await refresh()
+      if (verb === 'approve') {
+        const actor = result?.approved_by || ''
+        setMsg(`已全部放行 ${Number(result?.approved || 0)} 条，审批身份：${approvalIdentityLabel(actor)}，记录已进入审批历史`)
+        setHistoryStatus('processed')
+        setHistoryPage(1)
+        await refresh()
+        await loadHistory(1, historyPageSize, 'processed')
+      } else {
+        setMsg(`已全部拒绝 ${Number(result?.rejected || 0)} 条，记录已进入审批历史`)
+        await refresh()
+        await loadHistory(currentHistoryPage, historyPageSize, historyStatus)
+      }
     } catch (err) { setMsg(err.message) } finally { setBusy(false) }
   }
-  const setMode = async (mode) => {
-    setBusy(true); setMsg('')
+  const draftFromPolicy = (data) => {
+    const policy = data?.policy || {}
+    return {
+      approval_mode: data?.approval_mode || status?.approval_mode || 'per_action',
+      allow_read_only_actions: Boolean(policy.allow_read_only_actions ?? true),
+      allow_read_only_plugins: Boolean(policy.allow_read_only_plugins ?? false),
+      allowed_actions: [...(policy.allowed_actions || [])],
+      allowed_plugins: [...(policy.allowed_plugins || [])],
+    }
+  }
+  const openPolicySettings = async () => {
+    setPolicyActionSearch('')
+    setPolicyPluginSearch('')
+    const data = policyData || await loadPolicy()
+    if (data) setPolicyDraft(draftFromPolicy(data))
+    setPolicyOpen(true)
+  }
+  const applyPolicyMode = async (mode) => {
+    setBusy(true); setPolicyBusy(true); setMsg('')
     try {
-      const result = await action('server.config.set', { approval_mode: mode })
-      if (result?.status === 'approval_required') setMsg(`模式切换已进入审批：${result.approval?.id || ''}`)
-      else setMsg(`审批模式：${mode}`)
+      const nextPolicy = {
+        allow_read_only_actions: true,
+        allow_read_only_plugins: mode === 'read_only',
+        allowed_actions: currentPolicy.allowed_actions || [],
+        allowed_plugins: currentPolicy.allowed_plugins || [],
+      }
+      const result = await action('approval.policy.set', { approval_mode: mode, approval_policy: nextPolicy })
+      if (result?.status === 'approval_required') setMsg(`审批设置变更已进入审批：${result.approval?.id || ''}`)
+      else setMsg(`审批模式已切换为：${approvalModeLabel(mode)}`)
       await refresh()
-    } catch (err) { setMsg(err.message) } finally { setBusy(false) }
+      await loadPolicy()
+    } catch (err) { setMsg(err.message) } finally { setBusy(false); setPolicyBusy(false) }
   }
-  return <div className="page"><header className="page-head"><div><div className="eyebrow">APPROVAL QUEUE</div><h1>审批</h1><p>人工与 AI 使用同一套审批 API：查看、放行、拒绝、批量放行和批量拒绝。</p></div><button className="ghost" onClick={refresh}>刷新审批</button></header>
+  const changeDraftMode = (mode) => setPolicyDraft(prev => {
+    if (!prev) return prev
+    const next = { ...prev, approval_mode: mode }
+    if (mode === 'read_only') { next.allow_read_only_actions = true; next.allow_read_only_plugins = true }
+    else if (mode === 'per_action') { next.allow_read_only_actions = true; next.allow_read_only_plugins = false }
+    return next
+  })
+  const togglePolicyList = (field, value) => setPolicyDraft(prev => {
+    if (!prev) return prev
+    const list = prev[field] || []
+    return { ...prev, [field]: list.includes(value) ? list.filter(item => item !== value) : [...list, value] }
+  })
+  const selectPolicyItems = (field, values) => setPolicyDraft(prev => {
+    if (!prev) return prev
+    return { ...prev, [field]: Array.from(new Set([...(prev[field] || []), ...values])) }
+  })
+  const clearPolicyField = (field) => setPolicyDraft(prev => prev ? { ...prev, [field]: [] } : prev)
+  const savePolicySettings = async () => {
+    if (!policyDraft) return
+    setPolicyBusy(true); setMsg('')
+    try {
+      const result = await action('approval.policy.set', {
+        approval_mode: policyDraft.approval_mode,
+        approval_policy: {
+          allow_read_only_actions: Boolean(policyDraft.allow_read_only_actions),
+          allow_read_only_plugins: Boolean(policyDraft.allow_read_only_plugins),
+          allowed_actions: policyDraft.allowed_actions || [],
+          allowed_plugins: policyDraft.allowed_plugins || [],
+        },
+      })
+      if (result?.status === 'approval_required') {
+        setMsg(`审批设置变更已进入审批：${result.approval?.id || ''}`)
+      } else {
+        setMsg(`审批设置已保存：${approvalModeLabel(policyDraft.approval_mode)} · 功能例外 ${(policyDraft.allowed_actions || []).length} 个 · 插件例外 ${(policyDraft.allowed_plugins || []).length} 个`)
+        setPolicyOpen(false)
+      }
+      await refresh()
+      await loadPolicy()
+    } catch (err) { setMsg(err.message) } finally { setPolicyBusy(false) }
+  }
+  const goHistoryPage = (target) => {
+    const next = Math.max(1, Math.min(historyTotalPages, Number(target) || 1))
+    setHistoryPage(next)
+    setJumpPage('')
+  }
+  const changeHistoryStatus = (value) => { setHistoryStatus(value); setHistoryPage(1); setJumpPage('') }
+  const changeHistoryPageSize = (value) => { setHistoryPageSize(Number(value) || 50); setHistoryPage(1); setJumpPage('') }
+  const goPendingPage = (target) => {
+    const next = Math.max(1, Math.min(pendingTotalPages, Number(target) || 1))
+    setPendingPage(next)
+    setPendingJumpPage('')
+  }
+  const changePendingPageSize = (value) => { setPendingPageSize(Number(value) || 50); setPendingPage(1); setPendingJumpPage('') }
+  const refreshAll = async () => { await refresh(); await loadHistory(historyPage, historyPageSize, historyStatus) }
+  const resolvedIdentity = (record) => record?.resolved_by || record?.approved_by || record?.rejected_by || ''
+  const handledVia = (record) => record?.handled_via || record?.approved_via || record?.rejected_via || ''
+  const historyTime = (record) => String(record?.resolved_at || record?.created_at || '').replace('T', ' ').slice(5, 19) || '—'
+
+  return <div className="page"><header className="page-head"><div><div className="eyebrow">APPROVAL QUEUE / AUDIT HISTORY</div><h1>审批</h1><p>人工与 AI 使用同一套审批 API：查看待审批、单条/批量放行或拒绝，并保留审批身份与分页可查的审批历史。</p></div><button className="ghost" onClick={refreshAll} disabled={busy || historyBusy}>刷新审批</button></header>
     {msg && <Banner text={msg} />}
-    <Panel title="审批策略" eyebrow="POLICY">
-      <div className="quick-buttons"><button className={status?.approval_mode === 'all_allow' ? 'primary' : 'ghost'} onClick={() => setMode('all_allow')} disabled={busy}>全部放行</button><button className={status?.approval_mode === 'per_action' ? 'primary' : 'ghost'} onClick={() => setMode('per_action')} disabled={busy}>逐条审批</button><span className="micro">当前：{status?.approval_mode === 'per_action' ? '逐条审批' : '全部放行'}</span></div>
+    <Panel title="审批设置" eyebrow="APPROVAL POLICY" right={<span className="micro">当前：{approvalModeLabel(currentPolicyMode)}</span>}>
+      <div className="approval-policy-overview">
+        <div className="quick-buttons">
+          <button className={currentPolicyMode === 'all_allow' ? 'primary' : 'ghost'} onClick={() => applyPolicyMode('all_allow')} disabled={busy || policyBusy}>全部放行</button>
+          <button className={currentPolicyMode === 'read_only' ? 'primary' : 'ghost'} onClick={() => applyPolicyMode('read_only')} disabled={busy || policyBusy}>只读自动放行</button>
+          <button className={currentPolicyMode === 'per_action' ? 'primary' : 'ghost'} onClick={() => applyPolicyMode('per_action')} disabled={busy || policyBusy}>逐条审批</button>
+          <button className={currentPolicyMode === 'custom' ? 'primary' : 'ghost'} onClick={openPolicySettings} disabled={busy || policyBusy}>审批设置</button>
+        </div>
+        <p className="hint">{approvalModeDescription(currentPolicyMode)} 当前：只读 API 自动 {currentPolicy.allow_read_only_actions ? '开启' : '关闭'} · 只读插件自动 {currentPolicy.allow_read_only_plugins ? '开启' : '关闭'} · 功能 Action 例外 {Number((currentPolicy.allowed_actions || []).length)} 个 · 插件例外 {Number((currentPolicy.allowed_plugins || []).length)} 个。</p>
+      </div>
     </Panel>
-    <Panel title="审批列表" eyebrow="QUEUE" right={<div className="quick-buttons"><button className={filter === 'pending' ? 'primary' : 'ghost'} onClick={() => setFilter('pending')}>待审批</button><button className={filter === 'all' ? 'primary' : 'ghost'} onClick={() => setFilter('all')}>全部</button><button className="ghost" onClick={() => resolveAll('approve')} disabled={busy}>全部放行</button><button className="ghost danger" onClick={() => resolveAll('reject')} disabled={busy}>全部拒绝</button></div>}>
-      <div className="table approval-table"><div className="tr th"><span>动作</span><span>操作备注</span><span>参数</span><span>状态</span><span>时间</span><span>操作</span></div>{list.map(a => <div className="tr approval-row" key={a.id} role="button" tabIndex={0} title="点击查看完整命令、备注与参数" onClick={() => openDetail(a)} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(a) } }}><span className="approval-action-cell"><strong>{a.action}</strong><small className="mono approval-meta"><span className="approval-actor">{a.actor || 'ai'}</span><span className="approval-id">{a.id}</span></small></span><span className="approval-note-cell" title={a.note || ''}>{a.note || '未提供备注'}</span><span className="mono">{JSON.stringify(a.args || {}).slice(0, 90)}</span><span><Status status={a.status === 'pending' ? 'waiting' : a.status === 'approved' ? 'succeeded' : 'failed'} /></span><span>{a.created_at?.slice(11, 19)}</span><span className="quick-buttons" onClick={e => e.stopPropagation()}>{a.status === 'pending' && <><button className="ghost" onClick={() => resolve(a.id, 'approve')} disabled={busy}>放行</button><button className="ghost danger" onClick={() => resolve(a.id, 'reject')} disabled={busy}>拒绝</button></>}</span></div>)}{!list.length && <div className="empty">暂无审批记录</div>}</div>
+    <Panel title="待审批队列" eyebrow="PENDING QUEUE" right={<div className="quick-buttons"><span className="micro">待审批 {pendingTotal} 条</span><button className="ghost" onClick={() => resolveAll('approve')} disabled={busy || !pendingTotal}>全部放行</button><button className="ghost danger" onClick={() => resolveAll('reject')} disabled={busy || !pendingTotal}>全部拒绝</button></div>}>
+      <div className="table approval-table"><div className="tr th"><span>动作</span><span>操作备注</span><span>参数</span><span>状态</span><span>时间</span><span>操作</span></div>{pendingPageRows.map(a => <div className="tr approval-row" key={a.id} role="button" tabIndex={0} title="点击查看完整命令、备注与参数" onClick={() => openDetail(a)} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(a) } }}><span className="approval-action-cell"><strong>{a.action}</strong><small className="mono approval-meta"><span className="approval-actor">{a.actor || 'ai'}</span><span className="approval-id">{a.id}</span></small></span><span className="approval-note-cell" title={a.note || ''}>{a.note || '未提供备注'}</span><span className="mono">{JSON.stringify(a.args || {}).slice(0, 90)}</span><span><Status status="waiting" /> 待审批</span><span>{a.created_at?.slice(11, 19)}</span><span className="quick-buttons" onClick={e => e.stopPropagation()}><button className="ghost" onClick={() => resolve(a.id, 'approve')} disabled={busy}>放行</button><button className="ghost danger" onClick={() => resolve(a.id, 'reject')} disabled={busy}>拒绝</button></span></div>)}{!pendingTotal && <div className="empty">当前没有待审批操作</div>}</div>
+      <div className="approval-history-pager approval-pending-pager">
+        <span className="micro">共 {pendingTotal} 条 · 第 {currentPendingPage} / {pendingTotalPages} 页</span>
+        <div className="approval-pager-buttons">
+          <button className="ghost" onClick={() => goPendingPage(1)} disabled={currentPendingPage <= 1}>首页</button>
+          <button className="ghost" onClick={() => goPendingPage(currentPendingPage - 1)} disabled={currentPendingPage <= 1}>上一页</button>
+          {pendingPageNumbers.map(pageNo => <button key={pageNo} className={pageNo === currentPendingPage ? 'primary' : 'ghost'} onClick={() => goPendingPage(pageNo)}>{pageNo}</button>)}
+          <button className="ghost" onClick={() => goPendingPage(currentPendingPage + 1)} disabled={currentPendingPage >= pendingTotalPages}>下一页</button>
+          <button className="ghost" onClick={() => goPendingPage(pendingTotalPages)} disabled={currentPendingPage >= pendingTotalPages}>末页</button>
+        </div>
+        <div className="approval-pager-jump">
+          <label className="approval-page-size">每页显示<select aria-label="待审批每页显示条数" value={pendingPageSize} onChange={e => changePendingPageSize(e.target.value)}>{APPROVAL_PAGE_SIZES.map(size => <option key={size} value={size}>{size} 条/页</option>)}</select></label>
+          <span>跳至</span>
+          <input type="number" min="1" max={pendingTotalPages} value={pendingJumpPage} onChange={e => setPendingJumpPage(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); goPendingPage(pendingJumpPage || currentPendingPage) } }} aria-label="待审批跳转页码" />
+          <span>页</span>
+          <button className="ghost" onClick={() => goPendingPage(pendingJumpPage || currentPendingPage)}>跳转</button>
+        </div>
+      </div>
     </Panel>
-    {detailRecord && <div className="modal-back" onClick={() => setDetail(null)}><div className="modal approval-detail-modal" onClick={e => e.stopPropagation()}><div className="modal-head"><div><div className="eyebrow">APPROVAL DETAIL</div><h2>{detailRecord.action}</h2><p className="micro">{detailRecord.id}</p></div><button className="ghost" onClick={() => setDetail(null)}>关闭</button></div><div className="approval-detail-body"><div className="approval-detail-meta"><div><span>发起者</span><strong>{detailRecord.actor || 'ai'}</strong></div><div><span>状态</span><strong>{detailRecord.status}</strong></div><div><span>创建时间</span><strong>{detailRecord.created_at || '-'}</strong></div></div><div className="approval-detail-section"><div className="eyebrow">OPERATION NOTE / 操作备注</div><pre>{detailRecord.note || '未提供备注'}</pre></div><div className="approval-detail-section"><div className="eyebrow">COMMAND / ARGS</div><pre>{approvalCommandText(detailRecord)}</pre></div><div className="approval-detail-section"><div className="eyebrow">RAW JSON</div><pre>{JSON.stringify(detailRecord.args || {}, null, 2)}</pre></div>{detailRecord.status === 'pending' && <div className="approval-detail-advice"><label>拒绝建议（可选，会作为工具输出返回给 AI）</label><textarea value={rejectAdvice} onChange={e => setRejectAdvice(e.target.value)} placeholder="例如：不要执行这个命令，先只读查看目标目录；或先说明为什么要执行这个动作。" /></div>}{detailRecord.status === 'rejected' && detailRecord.suggestion && <div className="approval-detail-section rejected"><div className="eyebrow">REJECTION SUGGESTION</div><pre>{detailRecord.suggestion}</pre></div>}</div><div className="modal-actions"><button className="ghost" onClick={() => setDetail(null)}>关闭</button>{detailRecord.status === 'pending' && <><button className="ghost danger" onClick={() => resolve(detailRecord.id, 'reject', rejectAdvice)} disabled={busy}>拒绝并返回建议</button><button className="primary" onClick={() => resolve(detailRecord.id, 'approve')} disabled={busy}>放行</button></>}</div></div></div>}
+    <Panel title="审批历史" eyebrow="APPROVAL HISTORY" right={<div className="quick-buttons"><span className="micro">共 {Number(historyMeta.total || 0)} 条 · 已处理 {Number(historyCounts.processed || 0)}</span></div>}>
+      <div className="approval-history-toolbar">
+        <div className="approval-history-filters">
+          {[['processed', '已处理'], ['approved', '已放行'], ['rejected', '已拒绝'], ['failed', '失败'], ['all', '全部']].map(([value, label]) => <button key={value} className={historyStatus === value ? 'primary' : 'ghost'} onClick={() => changeHistoryStatus(value)} disabled={historyBusy}>{label} ({Number(historyCounts[value] ?? (value === 'all' ? historyCounts.all : 0) ?? 0)})</button>)}
+        </div>
+      </div>
+      <div className="table approval-table approval-history-table">
+        <div className="tr th"><span>动作</span><span>操作备注</span><span>参数</span><span>审批身份</span><span>状态</span><span>处理时间</span><span>操作</span></div>
+        {historyItems.map(a => <div className="tr approval-row" key={a.id} role="button" tabIndex={0} title="点击查看完整命令、备注、审批身份与参数" onClick={() => openDetail(a)} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(a) } }}>
+          <span className="approval-action-cell"><strong>{a.action}</strong><small className="mono approval-meta"><span className="approval-actor">{a.actor || 'ai'}</span><span className="approval-id">{a.id}</span></small></span>
+          <span className="approval-note-cell" title={a.note || ''}>{a.note || '未提供备注'}</span>
+          <span className="mono">{JSON.stringify(a.args || {}).slice(0, 90)}</span>
+          <span className="approval-history-identity"><strong title={resolvedIdentity(a)}>{approvalIdentityLabel(resolvedIdentity(a))}</strong><small>{handledVia(a) ? approvalViaLabel(handledVia(a)) : '—'}</small></span>
+          <span><Status status={approvalStatusTone(a.status)} /> {approvalStatusLabel(a.status)}</span>
+          <span title={a.resolved_at || a.created_at || ''}>{historyTime(a)}</span>
+          <span className="quick-buttons" onClick={e => e.stopPropagation()}><button className="link" onClick={() => openDetail(a)}>查看</button></span>
+        </div>)}
+        {!historyItems.length && <div className="empty">{historyBusy ? '正在加载审批历史…' : '当前筛选条件下暂无审批历史'}</div>}
+      </div>
+      <div className="approval-history-pager">
+        <span className="micro">共 {Number(historyMeta.total || 0)} 条 · 第 {currentHistoryPage} / {historyTotalPages} 页</span>
+        <div className="approval-pager-buttons">
+          <button className="ghost" onClick={() => goHistoryPage(1)} disabled={historyBusy || currentHistoryPage <= 1}>首页</button>
+          <button className="ghost" onClick={() => goHistoryPage(currentHistoryPage - 1)} disabled={historyBusy || currentHistoryPage <= 1}>上一页</button>
+          {pageNumbers.map(pageNo => <button key={pageNo} className={pageNo === currentHistoryPage ? 'primary' : 'ghost'} onClick={() => goHistoryPage(pageNo)} disabled={historyBusy}>{pageNo}</button>)}
+          <button className="ghost" onClick={() => goHistoryPage(currentHistoryPage + 1)} disabled={historyBusy || currentHistoryPage >= historyTotalPages}>下一页</button>
+          <button className="ghost" onClick={() => goHistoryPage(historyTotalPages)} disabled={historyBusy || currentHistoryPage >= historyTotalPages}>末页</button>
+        </div>
+        <div className="approval-pager-jump">
+          <label className="approval-page-size">每页显示<select aria-label="每页显示条数" value={historyPageSize} onChange={e => changeHistoryPageSize(e.target.value)} disabled={historyBusy}>{pageSizeOptions.map(size => <option key={size} value={size}>{size} 条/页</option>)}</select></label>
+          <span>跳至</span>
+          <input type="number" min="1" max={historyTotalPages} value={jumpPage} onChange={e => setJumpPage(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); goHistoryPage(jumpPage || currentHistoryPage) } }} aria-label="跳转页码" />
+          <span>页</span>
+          <button className="ghost" onClick={() => goHistoryPage(jumpPage || currentHistoryPage)} disabled={historyBusy}>跳转</button>
+        </div>
+      </div>
+    </Panel>
+    {policyOpen && <div className="modal-back" onClick={() => setPolicyOpen(false)}><div className="modal approval-policy-modal" onClick={e => e.stopPropagation()}>
+      <div className="modal-head"><div><div className="eyebrow">APPROVAL SETTINGS</div><h2>审批设置</h2><p className="micro">选择审批模式，并勾选允许只读自动通过的范围、可免审批的功能 Action 和目标插件。</p></div><button className="ghost" onClick={() => setPolicyOpen(false)}>关闭</button></div>
+      <div className="approval-policy-body">
+        {!policyDraft ? <div className="empty">正在加载审批设置…</div> : <>
+          <section className="approval-policy-section">
+            <div className="eyebrow">APPROVAL MODE / 审批模式</div>
+            <div className="approval-policy-modes">
+              {(policyData?.modes || []).map(mode => <label key={mode.value} className={`approval-policy-mode-card ${policyDraft.approval_mode === mode.value ? 'active' : ''}`}>
+                <input type="radio" name="approval-policy-mode" value={mode.value} checked={policyDraft.approval_mode === mode.value} onChange={() => changeDraftMode(mode.value)} />
+                <div><strong>{mode.label}</strong><small>{mode.description}</small></div>
+              </label>)}
+            </div>
+          </section>
+          <section className="approval-policy-section">
+            <div className="eyebrow">READ-ONLY / 只读自动通过</div>
+            <div className="approval-policy-toggles">
+              <label className="approval-policy-check"><input type="checkbox" checked={Boolean(policyDraft.allow_read_only_actions)} onChange={e => setPolicyDraft(prev => prev ? { ...prev, allow_read_only_actions: e.target.checked } : prev)} /><span><strong>允许只读 API 动作自动通过</strong><small>server.status、task.list、file.artifact.list 等只读 Action 无需逐条审批。</small></span></label>
+              <label className="approval-policy-check"><input type="checkbox" checked={Boolean(policyDraft.allow_read_only_plugins)} onChange={e => setPolicyDraft(prev => prev ? { ...prev, allow_read_only_plugins: e.target.checked } : prev)} /><span><strong>允许只读插件自动通过</strong><small>ls / pwd / whoami / sysinfo / ps / netstat 等只读目标插件自动放行。</small></span></label>
+            </div>
+          </section>
+          <section className="approval-policy-section">
+            <div className="approval-policy-section-head">
+              <div><div className="eyebrow">FUNCTIONS / 功能 Action 勾选</div><small>勾选后这些 Action 由 AI 调用时直接放行；当前已勾选 {Number((policyDraft.allowed_actions || []).length)} 项</small></div>
+              <input className="approval-policy-search" placeholder="搜索功能 Action" value={policyActionSearch} onChange={e => setPolicyActionSearch(e.target.value)} />
+              <button className="ghost" onClick={() => selectPolicyItems('allowed_actions', filteredPolicyActions.map(item => item.name))} disabled={!filteredPolicyActions.length}>勾选当前</button>
+              <button className="ghost" onClick={() => clearPolicyField('allowed_actions')}>清空</button>
+            </div>
+            <div className="approval-policy-check-grid">
+              {filteredPolicyActions.map(item => <label key={item.name} className="approval-policy-check compact"><input type="checkbox" checked={(policyDraft.allowed_actions || []).includes(item.name)} onChange={() => togglePolicyList('allowed_actions', item.name)} /><span><strong>{item.name}</strong><small>{policyCategories[item.category] || item.category || 'action'}{item.read_only ? ' · 只读' : ''}</small></span></label>)}
+              {!filteredPolicyActions.length && <div className="empty">没有匹配的功能 Action</div>}
+            </div>
+          </section>
+          <section className="approval-policy-section">
+            <div className="approval-policy-section-head">
+              <div><div className="eyebrow">PLUGINS / 目标插件勾选</div><small>勾选后这些插件任务由 AI 下发时直接放行；当前已勾选 {Number((policyDraft.allowed_plugins || []).length)} 项</small></div>
+              <input className="approval-policy-search" placeholder="搜索插件" value={policyPluginSearch} onChange={e => setPolicyPluginSearch(e.target.value)} />
+              <button className="ghost" onClick={() => selectPolicyItems('allowed_plugins', filteredPolicyPlugins.map(item => item.id))} disabled={!filteredPolicyPlugins.length}>勾选当前</button>
+              <button className="ghost" onClick={() => clearPolicyField('allowed_plugins')}>清空</button>
+            </div>
+            <div className="approval-policy-check-grid plugins">
+              {filteredPolicyPlugins.map(item => <label key={item.id} className="approval-policy-check compact"><input type="checkbox" checked={(policyDraft.allowed_plugins || []).includes(item.id)} onChange={() => togglePolicyList('allowed_plugins', item.id)} /><span><strong>{item.id}<em> · {item.display_name}</em></strong><small>{(item.commands || []).join(' / ')} · {(item.platforms || []).join('/')} · {item.risk} · {item.read_only ? '只读' : '可写'}</small></span></label>)}
+              {!filteredPolicyPlugins.length && <div className="empty">没有匹配的目标插件</div>}
+            </div>
+          </section>
+        </>}
+      </div>
+      <div className="modal-actions"><button className="ghost" onClick={() => setPolicyOpen(false)}>取消</button><button className="primary" onClick={savePolicySettings} disabled={policyBusy || !policyDraft}>保存审批设置</button></div>
+    </div></div>}
+    {detailRecord && <div className="modal-back" onClick={() => setDetail(null)}><div className="modal approval-detail-modal" onClick={e => e.stopPropagation()}><div className="modal-head"><div><div className="eyebrow">APPROVAL DETAIL</div><h2>{detailRecord.action}</h2><p className="micro">{detailRecord.id}</p></div><button className="ghost" onClick={() => setDetail(null)}>关闭</button></div><div className="approval-detail-body"><div className="approval-detail-meta"><div><span>发起者</span><strong>{approvalIdentityLabel(detailRecord.actor || 'ai')}</strong></div><div><span>状态</span><strong>{approvalStatusLabel(detailRecord.status)}</strong></div><div><span>创建时间</span><strong>{detailRecord.created_at || '-'}</strong></div><div><span>审批身份</span><strong title={resolvedIdentity(detailRecord)}>{approvalIdentityLabel(resolvedIdentity(detailRecord))}</strong></div><div><span>处理方式</span><strong>{approvalViaLabel(handledVia(detailRecord))}</strong></div><div><span>处理时间</span><strong>{detailRecord.resolved_at || '-'}</strong></div></div><div className="approval-detail-section"><div className="eyebrow">OPERATION NOTE / 操作备注</div><pre>{detailRecord.note || '未提供备注'}</pre></div><div className="approval-detail-section"><div className="eyebrow">COMMAND / ARGS</div><pre>{approvalCommandText(detailRecord)}</pre></div><div className="approval-detail-section"><div className="eyebrow">RAW JSON</div><pre>{JSON.stringify(detailRecord.args || {}, null, 2)}</pre></div>{detailRecord.status === 'failed' && detailRecord.error && <div className="approval-detail-section rejected"><div className="eyebrow">EXECUTION ERROR</div><pre>{detailRecord.error}</pre></div>}{detailRecord.result != null && <div className="approval-detail-section"><div className="eyebrow">RESULT</div><pre>{JSON.stringify(detailRecord.result, null, 2)}</pre></div>}{detailRecord.status === 'pending' && <div className="approval-detail-advice"><label>拒绝建议（可选，会作为工具输出返回给 AI）</label><textarea value={rejectAdvice} onChange={e => setRejectAdvice(e.target.value)} placeholder="例如：不要执行这个命令，先只读查看目标目录；或先说明为什么要执行这个动作。" /></div>}{detailRecord.status === 'rejected' && detailRecord.suggestion && <div className="approval-detail-section rejected"><div className="eyebrow">REJECTION SUGGESTION</div><pre>{detailRecord.suggestion}</pre></div>}</div><div className="modal-actions"><button className="ghost" onClick={() => setDetail(null)}>关闭</button>{detailRecord.status === 'pending' && <><button className="ghost danger" onClick={() => resolve(detailRecord.id, 'reject', rejectAdvice)} disabled={busy}>拒绝并返回建议</button><button className="primary" onClick={() => resolve(detailRecord.id, 'approve')} disabled={busy}>放行</button></>}</div></div></div>}
   </div>
 }
 
@@ -8324,7 +8731,7 @@ function AppInner() {
   }), [status, beacons, groups, globalAuto, taskSummary, listeners, approvalSummary, openBeacon, selectedBeacon, refresh, protocols, plugins, approvals, refreshApprovals])
   const aiAgentElement = useMemo(() => <AIAgent onOpenApprovals={openApprovals} />, [openApprovals])
   const pageLabel = page === 'beacon' ? 'BEACON NODE' : page === 'deploy' ? 'DEPLOYMENT BAY' : page === 'files' ? 'FILE MANAGER' : page === 'proxy' ? 'PROXY MANAGER' : page === 'plugins' ? 'PLUGIN FORGE' : page === 'approvals' ? 'APPROVAL GATE' : page === 'ai-guide' ? 'AI INTEGRATION MANUAL' : page === 'ai-agent' ? 'BUILT-IN AI AGENT' : page === 'notebooks' ? 'LOCAL NOTEBOOK / DRAWING' : 'BEACON OVERVIEW'
-  return <div className="app"><div className="ambient-grid" aria-hidden="true" /><div className="ambient-scan" aria-hidden="true" /><aside className="sidebar"><div className="brand"><div className="brand-mark"><span>P</span><i /></div><div className="brand-copy"><strong>PYEXEC2</strong><small>COMMAND MATRIX</small></div></div><div className="nav-label">OPERATIONS</div><nav>{NAV.map(([id, label, icon]) => <button key={id} className={page === id || (id === 'overview' && page === 'beacon') ? 'active' : ''} onClick={() => setPage(id)}><span>{icon}</span><em>{label}</em>{id === 'approvals' && pendingApprovalCount > 0 ? <b className="nav-badge" aria-label={`${pendingApprovalCount} 条待审批`}>{pendingApprovalCount > 99 ? '99+' : pendingApprovalCount}</b> : <i className="nav-pip" />}</button>)}</nav><div className="side-signal"><span /><span /><span /><span /><span /></div><div className="side-bottom"><div className="token-state"><span className="dot online" /> ENCRYPTED LINK</div><div className="side-role"><span>ROLE</span><strong>{session?.role || 'human'}</strong></div><div className="micro">server: {status?.workdir || '—'}</div><div className="micro">approval: {status?.approval_mode || '—'}</div></div></aside><main className="main"><header className="topbar"><div className="topbar-left"><span className="hex-dot" /><div><span className="eyebrow">SECURE CONTROL PLANE</span><strong>{pageLabel}</strong></div></div><div className="top-meta"><span className="meta-chip">{beacons.filter(b => b.status === 'online').length}/{beacons.length} <small>BEACONS</small></span><span className="meta-chip">{Number(taskSummary.total || 0)} <small>TASKS</small></span><span className="meta-chip">{plugins.length} <small>PLUGINS</small></span><span className="clock">{clock}</span></div></header>{error && <Banner text={error} tone="error" />}<div className="content-shell"><KeepAlivePane active={page === 'ai-agent'}>{aiAgentElement}</KeepAlivePane>{KEEP_ALIVE_PAGE_IDS.map(id => mountedPages.has(id) ? <KeepAlivePane key={id} active={page === id}>{pageElements[id]}</KeepAlivePane> : null)}{[...mountedBeacons].map(id => { const beaconItem = beacons.find(b => b.id === id) || { id, hostname: id, status: 'offline', platform: 'unknown', protocol: '—', username: '—', remote_ip: '—' }; return <KeepAlivePane key={`beacon:${id}`} active={page === 'beacon' && selectedBeacon === id}><BeaconConsole beacon={beaconItem} plugins={plugins} listeners={listeners} onBack={goOverview} /></KeepAlivePane> })}</div><footer className="annunciator"><span className="ann-lamp" /><span>SYS // NOMINAL</span><span>UPLINK {beacons.filter(b => b.status === 'online').length}/{beacons.length}</span><span>ROLE {session?.role || 'human'}</span><span>MODE {status?.approval_mode === 'per_action' ? 'PER ACTION' : 'ALL ALLOW'}</span><span className="ann-right">PYEXEC2 // COMMAND MATRIX</span></footer></main>
+  return <div className="app"><div className="ambient-grid" aria-hidden="true" /><div className="ambient-scan" aria-hidden="true" /><aside className="sidebar"><div className="brand"><div className="brand-mark"><span>P</span><i /></div><div className="brand-copy"><strong>PYEXEC2</strong><small>COMMAND MATRIX</small></div></div><div className="nav-label">OPERATIONS</div><nav>{NAV.map(([id, label, icon]) => <button key={id} className={page === id || (id === 'overview' && page === 'beacon') ? 'active' : ''} onClick={() => setPage(id)}><span>{icon}</span><em>{label}</em>{id === 'approvals' && pendingApprovalCount > 0 ? <b className="nav-badge" aria-label={`${pendingApprovalCount} 条待审批`}>{pendingApprovalCount > 99 ? '99+' : pendingApprovalCount}</b> : <i className="nav-pip" />}</button>)}</nav><div className="side-signal"><span /><span /><span /><span /><span /></div><div className="side-bottom"><div className="token-state"><span className="dot online" /> ENCRYPTED LINK</div><div className="side-role"><span>ROLE</span><strong>{session?.role || 'human'}</strong></div><div className="micro">server: {status?.workdir || '—'}</div><div className="micro">approval: {status?.approval_mode ? approvalModeLabel(status.approval_mode) : '—'}</div></div></aside><main className="main"><header className="topbar"><div className="topbar-left"><span className="hex-dot" /><div><span className="eyebrow">SECURE CONTROL PLANE</span><strong>{pageLabel}</strong></div></div><div className="top-meta"><span className="meta-chip">{beacons.filter(b => b.status === 'online').length}/{beacons.length} <small>BEACONS</small></span><span className="meta-chip">{Number(taskSummary.total || 0)} <small>TASKS</small></span><span className="meta-chip">{plugins.length} <small>PLUGINS</small></span><span className="clock">{clock}</span></div></header>{error && <Banner text={error} tone="error" />}<div className="content-shell"><KeepAlivePane active={page === 'ai-agent'}>{aiAgentElement}</KeepAlivePane>{KEEP_ALIVE_PAGE_IDS.map(id => mountedPages.has(id) ? <KeepAlivePane key={id} active={page === id}>{pageElements[id]}</KeepAlivePane> : null)}{[...mountedBeacons].map(id => { const beaconItem = beacons.find(b => b.id === id) || { id, hostname: id, status: 'offline', platform: 'unknown', protocol: '—', username: '—', remote_ip: '—' }; return <KeepAlivePane key={`beacon:${id}`} active={page === 'beacon' && selectedBeacon === id}><BeaconConsole beacon={beaconItem} plugins={plugins} listeners={listeners} onBack={goOverview} /></KeepAlivePane> })}</div><footer className="annunciator"><span className="ann-lamp" /><span>SYS // NOMINAL</span><span>UPLINK {beacons.filter(b => b.status === 'online').length}/{beacons.length}</span><span>ROLE {session?.role || 'human'}</span><span>MODE {approvalModeHudLabel(status?.approval_mode)}</span><span className="ann-right">PYEXEC2 // COMMAND MATRIX</span></footer></main>
       {(transferAlerts.length > 0 || beaconAlerts.length > 0) && <div className="beacon-toast-stack">
         {transferAlerts.map(alert => {
           const upload = alert.kind === 'file_upload'

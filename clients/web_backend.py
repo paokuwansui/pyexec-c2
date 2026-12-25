@@ -62,9 +62,10 @@ NOTEBOOKS_PATH = NOTEBOOK_DIR / "notebooks.json"
 DRAWINGS_DIR = LOCAL_DATA / "drawings"
 DRAWINGS_PATH = DRAWINGS_DIR / "drawings.json"
 DEFAULT_REDTEAM_NOTES_DIR = ROOT / "default_redteam_notes"
+DEFAULT_REDTEAM_JSON = DEFAULT_REDTEAM_NOTES_DIR / "notebooks.json"
 DEFAULT_REDTEAM_MANIFEST = DEFAULT_REDTEAM_NOTES_DIR / "manifest.json"
 DEFAULT_REDTEAM_MARKER = NOTEBOOK_DIR / ".default_redteam_seeded_v1"
-DEFAULT_REDTEAM_SEED_VERSION = 2
+DEFAULT_REDTEAM_SEED_VERSION = 3
 
 
 def load_web_gate_token() -> str:
@@ -1334,13 +1335,6 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
         return digest.hexdigest()
 
     def seed_default_redteam_notes() -> None:
-        if not DEFAULT_REDTEAM_MANIFEST.exists():
-            return
-        try:
-            manifest = json.loads(DEFAULT_REDTEAM_MANIFEST.read_text(encoding="utf-8"))
-        except Exception:
-            return
-        expected_fingerprint = default_redteam_fingerprint(manifest)
         current_version = 0
         current_fingerprint = ""
         if DEFAULT_REDTEAM_MARKER.exists():
@@ -1350,6 +1344,66 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
                 current_fingerprint = str(marker_data.get("fingerprint", ""))
             except Exception:
                 current_version = 0
+                current_fingerprint = ""
+
+        def write_seed_marker(fingerprint: str, seeded: int, updated: int, source: str) -> None:
+            DEFAULT_REDTEAM_MARKER.parent.mkdir(parents=True, exist_ok=True)
+            DEFAULT_REDTEAM_MARKER.write_text(json.dumps({
+                "seeded": seeded,
+                "updated": updated,
+                "version": DEFAULT_REDTEAM_SEED_VERSION,
+                "fingerprint": fingerprint,
+                "source": source,
+            }, ensure_ascii=False), encoding="utf-8")
+            try:
+                DEFAULT_REDTEAM_MARKER.chmod(0o600)
+            except OSError:
+                pass
+
+        # Preferred canonical seed: the complete default red-team notebook JSON.
+        # This preserves operator-authored chapter content exactly across fresh clones.
+        if DEFAULT_REDTEAM_JSON.exists():
+            seed_items = None
+            json_fingerprint = ""
+            try:
+                raw = DEFAULT_REDTEAM_JSON.read_bytes()
+                data = json.loads(raw.decode("utf-8"))
+                seed_items = list(data.get("items") or [])
+                if not seed_items:
+                    seed_items = None
+                else:
+                    json_fingerprint = hashlib.sha256(raw).hexdigest()
+            except Exception:
+                seed_items = None
+            if seed_items is not None:
+                if current_version >= DEFAULT_REDTEAM_SEED_VERSION and current_fingerprint == json_fingerprint:
+                    return
+                # On a fresh clone with no seed marker, preserve an existing
+                # operator notebook file byte-for-byte rather than overwriting
+                # it with an older canonical default.
+                existing_items = []
+                if NOTEBOOKS_PATH.exists():
+                    try:
+                        existing_data = json.loads(NOTEBOOKS_PATH.read_text(encoding="utf-8"))
+                        existing_items = list(existing_data.get("items") or [])
+                    except Exception:
+                        existing_items = []
+                if existing_items:
+                    write_seed_marker(json_fingerprint, len(existing_items), 0, "existing_notebooks_preserved")
+                    return
+                NOTEBOOK_DIR.mkdir(parents=True, exist_ok=True)
+                save_notebooks(seed_items)
+                write_seed_marker(json_fingerprint, len(seed_items), 0, "default_redteam_notes/notebooks.json")
+                return
+
+        # Legacy fallback: manifest + per-chapter markdown files.
+        if not DEFAULT_REDTEAM_MANIFEST.exists():
+            return
+        try:
+            manifest = json.loads(DEFAULT_REDTEAM_MANIFEST.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        expected_fingerprint = default_redteam_fingerprint(manifest)
         if current_version >= DEFAULT_REDTEAM_SEED_VERSION and current_fingerprint == expected_fingerprint:
             return
         items = load_notebooks()
@@ -1399,17 +1453,7 @@ def create_local_app(server: str, token: str, config_path: str = "config.json", 
             added += 1
         if added or updated:
             save_notebooks(items)
-        NOTES_MARKER_PARENT = DEFAULT_REDTEAM_MARKER.parent
-        NOTES_MARKER_PARENT.mkdir(parents=True, exist_ok=True)
-        DEFAULT_REDTEAM_MARKER.write_text(json.dumps({"seeded": added, "updated": updated, "version": DEFAULT_REDTEAM_SEED_VERSION, "fingerprint": expected_fingerprint}, ensure_ascii=False), encoding="utf-8")
-        try:
-            DEFAULT_REDTEAM_MARKER.chmod(0o600)
-        except OSError:
-            pass
-        try:
-            DEFAULT_REDTEAM_MARKER.chmod(0o600)
-        except OSError:
-            pass
+        write_seed_marker(expected_fingerprint, added, updated, "default_redteam_notes/manifest.json")
 
     @app.get("/api/notebooks")
     def notebook_list(request: Request):
